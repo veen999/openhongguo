@@ -361,6 +361,11 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
         call("setSigningMode", mode)
     }
 
+    /** 用户在算法模式弹层亲手确认计算方式：立即按所选生效（同值重选也算数），并作废在途后台复核的旧结论。 */
+    suspend fun userConfirmSigningMode(mode: String) {
+        call("userConfirmSigningMode", mode)
+    }
+
     /** 设置同步专用：把策略层自动切换出的实际生效方式镜像回 SDK（如重启后恢复）。不改动用户选择锚点，本地恢复探测继续工作。 */
     suspend fun setSigningModeAuto(mode: String) {
         call("setSigningModeAuto", mode)

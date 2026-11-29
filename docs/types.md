@@ -73,6 +73,33 @@ CommentPage 是 comment/list 的一个时间窗口。Cursor 是服务端给出�
 | `has_more` | `hasMore` | bool |  |
 | `reported_count` | `reportedCount` | int |  |
 
+### CommentPanelItem
+
+CommentPanelItem 是官方评论面板流里的一条评论：带评论 id、作者昵称与头像、点赞数、回复数与发布时间（Unix 秒）。与 CommentItem（弹幕流派生，无昵称/头像、服务端采样）是两条不同的流，见 Client.CommentPanelList。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `id` | `id` | string |  |
+| `text` | `text` | string |  |
+| `user_id` | `userId` | string |  |
+| `nickname` | `nickname` | string |  |
+| `avatar` | `avatar` | string |  |
+| `digg_count` | `diggCount` | int64 |  |
+| `reply_count` | `replyCount` | int64 |  |
+| `create_timestamp` | `createTimestamp` | int64 |  |
+| `offset_ms` | `offsetMs` | int64 |  |
+
+### CommentPanelPage
+
+CommentPanelPage 是评论面板流的一页。Cursor 传回 PanelCommentOptions 继续翻页，HasMore 为假即到底。Total 是 need_count 请求回的评论总数，服务端未给时为 0。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `items` | `items` | [CommentPanelItem](#commentpanelitem) 列表 |  |
+| `cursor` | `cursor` | string |  |
+| `has_more` | `hasMore` | bool |  |
+| `total` | `total` | int |  |
+
 ### ContentKey
 
 ContentKey 是受保护播放模型的 CENC（cenc-aes-ctr）内容密钥，由 sdk.ContentKey 还原。
@@ -497,6 +524,17 @@ Recommend 是一部短剧的相关视频单元：包含各行、单元标题，�
 | `session_id` | `sessionId` | string |  |
 | `items` | `items` | [SeriesSummary](#seriessummary) 列表 |  |
 
+### RelatedVideo
+
+RelatedVideo 是小说关联的一部改编短剧（related_video 的 related_video_version_list 一条）：VideoVersionID 是短剧侧的 series_id，可直接进短剧详情；SubTitle 是副标题行（如集数/ 播放量文案），服务端给出时才有。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `video_version_id` | `videoVersionId` | string |  |
+| `title` | `title` | string |  |
+| `cover` | `cover` | string |  |
+| `sub_title` | `subTitle` | string |  |
+
 ### Season
 
 Season 是合集（多季合集）中的一项。
@@ -509,6 +547,8 @@ Season 是合集（多季合集）中的一项。
 | `cover_url` | `coverUrl` | string |  |
 | `episode_count` | `episodeCount` | int |  |
 | `status` | `status` | [SeriesStatus](#seriesstatus) |  |
+| `online_text` | `onlineText` | string | OnlineText 是平台给未上线季的上线文案（如 "预计12月19日上线"），来自系列行 sub_title_list；已上线季为空。 |
+| `reserve_text` | `reserveText` | string | ReserveText 是未上线季的预约文案（如 "12.2万人预约"）。 |
 
 ### Series
 
@@ -638,6 +678,19 @@ Suggestion 是一条搜索建议。Text 是搜索框显示的文本；Keyword �
 | `keyword` | `keyword` | string |  |
 | `kind` | `kind` | int | Kind 是服务端的行类型，原样透传。 |
 
+### ToneEntry
+
+ToneEntry 是音色表里的一条可选音色。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `id` | `id` | int | ID 是 TTS 音色 id（>0）；真人主播条目为 0。 |
+| `title` | `title` | string | Title 是展示名：TTS 如「成熟大叔音升级版」，真人如「主播：海风飨风林」。 |
+| `description` | `description` | string | Description 是 TTS 音色的风格短描述（如「超自然」），真人条目为空。 |
+| `badge` | `badge` | string | Badge 是 TTS 音色的角标（如「多角色」），无角标时为空。 |
+| `human` | `human` | bool | Human 表示真人主播条目：收听它要切到 ABookID 那本有声书以 tone_id=0 播放（章节按序号与小说对齐）。TTS 条目为 false，直接在小说 id 上以 tone_id=ID 播放。 |
+| `abook_id` | `abookId` | string | ABookID 是真人主播的有声书 id；TTS 条目为空。 |
+
 ### ToneInfo
 
 ToneInfo 是有声书的音色信息：这本书是否有可播的音色，以及（当本书本身是有声书时）它对应的小说 book_id。
@@ -646,6 +699,10 @@ ToneInfo 是有声书的音色信息：这本书是否有可播的音色，以�
 |---|---|---|---|
 | `relate_novel_id` | `relateNovelId` | string |  |
 | `has_tones` | `hasTones` | bool |  |
+| `has_audio_tones` | `hasAudioTones` | bool | HasAudioTones 表示本书有真人主播录制音色（audio_tones 非空）：这类书 playinfo 用 tone_id=0 即主播原声。 |
+| `recommend_tone` | `recommendTone` | int | RecommendTone 是服务端推荐的 TTS 音色 id（recommend_tone）；纯 TTS 书没有 0 号音色，playinfo 必须传真实音色 id。 |
+| `tts_tone_ids` | `ttsToneIds` | int 列表 | TTSToneIDs 是本书可用的 TTS 音色 id 列表（tts_tones）。 |
+| `tones` | `tones` | [ToneEntry](#toneentry) 列表 | Tones 是完整的音色表（真人主播在前、TTS 在后），带名称，供调用方做音色选择。注意音色表要查「小说 id」的那份：小说的真人主播是独立的有声书（ABookID），TTS 音色挂在小说 id 下；有声书自身的音色表里 audio_tones 只含它自己。 |
 
 ### Work
 
@@ -771,3 +828,21 @@ CommentOptions 选择 comment/list 的一个时间窗口。StartOffsetMs 是窗�
 | `startOffsetMs` | int64 |  |
 | `cursor` | string |  |
 | `durationMs` | int64 |  |
+
+### PanelCommentOptions
+
+PanelCommentOptions 是评论面板流的一页请求。Cursor 是上一页给出的游标（首页为空）；Count 是每页条数（<=0 时用官方默认 10）。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `cursor` | string |  |
+| `count` | int |  |
+
+### ReplyCommentOptions
+
+ReplyCommentOptions 是二级回复流的一页请求。Cursor 是上一页给出的游标（首页为空）；Count 是每页条数（<=0 时用官方默认 10）。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `cursor` | string |  |
+| `count` | int |  |

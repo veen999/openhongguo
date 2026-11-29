@@ -13,13 +13,13 @@ import (
 // resignTransport 是远程计算-unidbg 的接入点，形态与上游 openhongguo
 // v0.4.0 的 remoteSigner 一致（其 Options.SignerURL 机制）：本地链照常
 // 构造请求并本地签名，请求发出前若实际生效方式为 unidbg 且这是播放
-// 取址请求（带 x-medusa），就把完整 URL 与请求体交给签名服务
-// （POST /feature-hash），用服务返回的六个签名头替换本地算出的签名头
-// 再发出。签名服务失败时不发出请求，错误带「远程计算-unidbg」字样
-// 向上返回，不静默回退本地签名。
+// 取址请求（带 x-medusa，见 isPlaybackRequest 的端点口径），就把完整
+// URL 与请求体交给签名服务（POST /feature-hash），用服务返回的六个
+// 签名头替换本地算出的签名头再发出。签名服务失败时不发出请求，错误
+// 带「远程计算-unidbg」字样向上返回，不静默回退本地签名。
 //
-// 只作用于播放取址（/player/ 与 video_tab 路径）：目录、搜索、评论等
-// 读取不依赖该服务，服务不可用时不受影响。此前版本把远程签名接在
+// 只作用于播放取址端点（video_model 家族）：详情、季表、目录、搜索、
+// 评论等读取不依赖该服务，服务不可用时不受影响。此前版本把远程签名接在
 // video_tab 单集 GET 上，该通道全天被平台拒绝（code 110 或空响应），
 // 而 v5 POST 才是平台实际发放、且上游修复包重签的请求——本文件即
 // 为纠正这一接入点而设。
@@ -48,6 +48,14 @@ func (t *resignTransport) Do(ctx context.Context, req *Request) (*Response, erro
 }
 
 // isPlaybackRequest 判断请求是否属于播放取址且带本地签名头。
+//
+// 端点口径只认 video_model 家族（video_model / multi_video_model，
+// 含 video_tab 命名空间下的同名端点）——全部取址通道的 URL 都含
+// video_model，而详情（video_detail / multi_video_detail）、季表
+// （album_detail）与播放同住 /novel/player/ 命名空间。旧口径按
+// "/player/" 子串宽匹配，把详情/季表也送去重签：远程签名服务一旦
+// 抖动，unidbg 生效期间详情页会被连坐打不开（2026-11-29 用户实报，
+// 同分钟 A/B 探针坐实：服务健康时重签详情能通，病在依赖本身）。
 func isPlaybackRequest(req *Request) bool {
 	if req == nil {
 		return false
@@ -62,7 +70,7 @@ func isPlaybackRequest(req *Request) bool {
 	if !hasMedusa {
 		return false
 	}
-	return strings.Contains(req.URL, "/player/") || strings.Contains(req.URL, "video_tab")
+	return strings.Contains(req.URL, "video_model")
 }
 
 // sign 把请求的 URL（与请求体，如有）交给 unidbg 签名服务，并把请求

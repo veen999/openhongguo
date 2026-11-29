@@ -124,6 +124,38 @@ func TestResignSkipsNonPlaybackRequests(t *testing.T) {
 	}
 }
 
+// 详情/季表与播放同住 /novel/player/ 命名空间：它们带 medusa 也不许
+// 被重签——远程签名服务抖动时，unidbg 生效期间的详情页曾被连坐打不
+// 开（2026-11-29）。video_tab 下的配置读（ab_result 等）同理。
+func TestResignSkipsPlayerNamespaceReads(t *testing.T) {
+	urls := []string{
+		"https://api5-normal-sinfonlinea.fqnovel.com/novel/player/video_detail/v1/?device_id=1",
+		"https://api5-normal-sinfonlinea.fqnovel.com/novel/player/multi_video_detail/v1/?device_id=1",
+		"https://api5-normal-sinfonlinea.fqnovel.com/novel/player/multi_video_detail/player/v1?device_id=1",
+		"https://api5-normal-sinfonlinea.fqnovel.com/novel/player/album_detail/v1/?device_id=1",
+		"https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/video_tab/ab_result/v1/?device_id=1",
+	}
+	for _, u := range urls {
+		rec := &resignRecorder{}
+		c := resignTestClient(t, rec, "unidbg")
+		req := &Request{
+			Method:  "POST",
+			URL:     u,
+			Headers: map[string]string{"x-medusa": "local-long-medusa"},
+			Body:    []byte("{}"),
+		}
+		if _, err := c.transport.Do(context.Background(), req); err != nil {
+			t.Fatalf("%s: %v", u, err)
+		}
+		if rec.signCalls != 0 {
+			t.Errorf("%s was re-signed", u)
+		}
+		if rec.lastMedusa != "local-long-medusa" {
+			t.Errorf("%s medusa = %q, want untouched local signature", u, rec.lastMedusa)
+		}
+	}
+}
+
 func TestResignSignerFailureBlocksRequest(t *testing.T) {
 	rec := &resignRecorder{signStatus: 500, signBody: `{"error":"signer busy"}`}
 	c := resignTestClient(t, rec, "unidbg")

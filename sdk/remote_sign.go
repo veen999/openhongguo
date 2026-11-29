@@ -66,6 +66,34 @@ func (c *Client) SetSigningMode(mode string) {
 
 func (c *Client) signingMode() int32 { return c.signMode.Load() }
 
+// UserConfirmSigningMode 是设置弹层「确认」的专用入口：用户亲手确认
+// 的计算方式立即成为生效方式。与 SetSigningMode 的区别是不做同值
+// 早退——用户重选当前已选方式是明确的操作意图：如本地已被自动切到
+// unidbg 生效时，用户在弹层再次确认本地，必须让本地重新生效并作废
+// 旧判定（同值早退会把这个动作吞成空操作，正是 2026-11-29「选本地
+// 选不回去」的成因之一）。同时推进 userActionEpoch：在本确认之前启
+// 动、尚未写回的后台复核结论一律作废，不许它们在本确认之后把生效
+// 方式再摁回去；确认之后另起的复核按新纪元排队，仍可给出新判定。
+func (c *Client) UserConfirmSigningMode(mode string) {
+	var next int32 = SigningModeLocal
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "unidbg":
+		next = SigningModeUnidbg
+	case "frida":
+		next = SigningModeFrida
+	}
+	c.userActionEpoch.Add(1)
+	c.signMode.Store(next)
+	c.effSignMode.Store(next)
+	c.localFailCount.Store(0)
+	if next == SigningModeLocal {
+		c.localVerdict.Store(localVerdictUnknown)
+		c.localVerdictAtMs.Store(0)
+		c.localVerdictTTLMs.Store(0)
+		c.confirmLocalOrFlipAsync()
+	}
+}
+
 func (c *Client) effectiveSigningMode() int32 { return c.effSignMode.Load() }
 
 // EffectiveSigningMode 返回算法策略层当前实际生效的计算方式
@@ -302,12 +330,20 @@ func (c *Client) launchLocalProbe(episodeID string, confirm bool) {
 		}()
 		jobConfirm, jobEpisode := confirm, episodeID
 		for {
+			jobEpoch := c.userActionEpoch.Load()
 			if c.signingMode() == SigningModeLocal {
 				if jobConfirm {
 					ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 					ctx = withResignBypass(ctx)
-					c.recordLocalVerdict(c.localChannelsAlive(ctx, probeEpisodeID))
+					alive := c.localChannelsAlive(ctx, probeEpisodeID)
 					cancel()
+					// 用户在复核途中亲手确认过计算方式：本轮测的是
+					// 确认之前的旧世界，结论作废，不许覆盖用户确认
+					// 后的生效方式；新纪元的复核已由确认入口排队，
+					// 会在下面的排队补跑里按新纪元给出新判定。
+					if c.userActionEpoch.Load() == jobEpoch {
+						c.recordLocalVerdict(alive)
+					}
 				} else {
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					// 探活测的是本地签名：绕过传输层重签，否则远程

@@ -162,6 +162,36 @@ func TestSetSigningModeSameValueKeepsPolicyState(t *testing.T) {
 	}
 }
 
+func TestUserConfirmSigningModeOverridesAutoFlip(t *testing.T) {
+	fake := &policyFake{}
+	c := policyTestClient(t, fake)
+	// 用户选本地，策略层已自动切到 unidbg 生效并留下「不可用」判定。
+	c.SetSigningMode("local")
+	c.recordLocalVerdict(false)
+	if got := c.EffectiveSigningMode(); got != "unidbg" {
+		t.Fatalf("effective = %q, want unidbg after down verdict", got)
+	}
+	epoch := c.userActionEpoch.Load()
+	// 用户在弹层再次确认本地（同值重选）：必须立即重新生效、作废旧
+	// 判定、推进纪元——同值早退会把这个动作吞成空操作（2026-11-29
+	// 用户实报「选本地选不回去」）。
+	c.UserConfirmSigningMode("local")
+	if got := c.EffectiveSigningMode(); got != "local" {
+		t.Fatalf("effective = %q, want local after user confirm", got)
+	}
+	if v, fresh := c.localVerdictFresh(); fresh && v == localVerdictDown {
+		t.Fatalf("stale down verdict still fresh after user confirm")
+	}
+	if got := c.userActionEpoch.Load(); got != epoch+1 {
+		t.Fatalf("epoch = %d, want %d", got, epoch+1)
+	}
+	// 用户改选远程同样立即生效。
+	c.UserConfirmSigningMode("unidbg")
+	if got := c.EffectiveSigningMode(); got != "unidbg" {
+		t.Fatalf("effective = %q, want unidbg after user confirm", got)
+	}
+}
+
 func TestSetSigningModeAutoKeepsAnchorAndProbe(t *testing.T) {
 	disableProbation(t)
 	fake := &policyFake{}

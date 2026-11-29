@@ -94,6 +94,11 @@ type Client struct {
 	// 定 45 秒（等后台复核给出确认判定后覆盖）。
 	localVerdictAtMs  atomic.Int64
 	localVerdictTTLMs atomic.Int64
+	// userActionEpoch 是用户亲手确认计算方式的纪元：每次确认 +1。
+	// 后台复核启动时记下纪元，写回判定前若纪元已变，说明用户在复
+	// 核途中改了主意，这份基于旧世界的结论作废（见 launchLocalProbe
+	// 与 UserConfirmSigningMode）。
+	userActionEpoch atomic.Int64
 	// localProbeRunning 保证本地恢复探测同时只跑一个。
 	localProbeRunning atomic.Bool
 	// localProbeAgain 是探测排队标记：已有探测在跑时新到的探测请

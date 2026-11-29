@@ -84,6 +84,35 @@ export interface CommentPage {
 }
 
 /**
+ * CommentPanelItem 是官方评论面板流里的一条评论：带评论 id、作者昵称与
+ * 头像、点赞数、回复数与发布时间（Unix 秒）。与 CommentItem（弹幕流派生，
+ * 无昵称/头像、服务端采样）是两条不同的流，见 Client.CommentPanelList。
+ */
+export interface CommentPanelItem {
+  id: string;
+  text: string;
+  user_id?: string;
+  nickname?: string;
+  avatar?: string;
+  digg_count?: number;
+  reply_count?: number;
+  create_timestamp?: number;
+  offset_ms?: number;
+}
+
+/**
+ * CommentPanelPage 是评论面板流的一页。Cursor 传回
+ * PanelCommentOptions 继续翻页，HasMore 为假即到底。Total 是
+ * need_count 请求回的评论总数，服务端未给时为 0。
+ */
+export interface CommentPanelPage {
+  items: CommentPanelItem[];
+  cursor?: string;
+  has_more: boolean;
+  total?: number;
+}
+
+/**
  * ContentKey 是受保护播放模型的 CENC（cenc-aes-ctr）内容密钥，
  * 由 sdk.ContentKey 还原。
  */
@@ -685,6 +714,19 @@ export interface Recommend {
 }
 
 /**
+ * RelatedVideo 是小说关联的一部改编短剧（related_video 的
+ * related_video_version_list 一条）：VideoVersionID 是短剧侧的
+ * series_id，可直接进短剧详情；SubTitle 是副标题行（如集数/
+ * 播放量文案），服务端给出时才有。
+ */
+export interface RelatedVideo {
+  video_version_id: string;
+  title: string;
+  cover?: string;
+  sub_title?: string;
+}
+
+/**
  * Season 是合集（多季合集）中的一项。
  */
 export interface Season {
@@ -697,6 +739,15 @@ export interface Season {
   cover_url?: string;
   episode_count?: number;
   status?: SeriesStatus;
+  /**
+   * OnlineText 是平台给未上线季的上线文案（如 "预计12月19日上线"），
+   * 来自系列行 sub_title_list；已上线季为空。
+   */
+  online_text?: string;
+  /**
+   * ReserveText 是未上线季的预约文案（如 "12.2万人预约"）。
+   */
+  reserve_text?: string;
 }
 
 /**
@@ -930,12 +981,65 @@ export interface Suggestion {
 }
 
 /**
+ * ToneEntry 是音色表里的一条可选音色。
+ */
+export interface ToneEntry {
+  /**
+   * ID 是 TTS 音色 id（>0）；真人主播条目为 0。
+   */
+  id: number;
+  /**
+   * Title 是展示名：TTS 如「成熟大叔音升级版」，真人如「主播：海风飨风林」。
+   */
+  title: string;
+  /**
+   * Description 是 TTS 音色的风格短描述（如「超自然」），真人条目为空。
+   */
+  description?: string;
+  /**
+   * Badge 是 TTS 音色的角标（如「多角色」），无角标时为空。
+   */
+  badge?: string;
+  /**
+   * Human 表示真人主播条目：收听它要切到 ABookID 那本有声书以
+   * tone_id=0 播放（章节按序号与小说对齐）。TTS 条目为 false，
+   * 直接在小说 id 上以 tone_id=ID 播放。
+   */
+  human: boolean;
+  /**
+   * ABookID 是真人主播的有声书 id；TTS 条目为空。
+   */
+  abook_id?: string;
+}
+
+/**
  * ToneInfo 是有声书的音色信息：这本书是否有可播的音色，
  * 以及（当本书本身是有声书时）它对应的小说 book_id。
  */
 export interface ToneInfo {
   relate_novel_id?: string;
   has_tones: boolean;
+  /**
+   * HasAudioTones 表示本书有真人主播录制音色（audio_tones 非空）：
+   * 这类书 playinfo 用 tone_id=0 即主播原声。
+   */
+  has_audio_tones: boolean;
+  /**
+   * RecommendTone 是服务端推荐的 TTS 音色 id（recommend_tone）；
+   * 纯 TTS 书没有 0 号音色，playinfo 必须传真实音色 id。
+   */
+  recommend_tone?: number;
+  /**
+   * TTSToneIDs 是本书可用的 TTS 音色 id 列表（tts_tones）。
+   */
+  tts_tone_ids?: number[];
+  /**
+   * Tones 是完整的音色表（真人主播在前、TTS 在后），带名称，供
+   * 调用方做音色选择。注意音色表要查「小说 id」的那份：小说的真人
+   * 主播是独立的有声书（ABookID），TTS 音色挂在小说 id 下；有声书
+   * 自身的音色表里 audio_tones 只含它自己。
+   */
+  tones?: ToneEntry[];
 }
 
 /**
@@ -1072,5 +1176,23 @@ export interface CommentOptions {
   startOffsetMs?: number;
   cursor?: string;
   durationMs?: number;
+}
+
+/**
+ * PanelCommentOptions 是评论面板流的一页请求。Cursor 是上一页给出的
+ * 游标（首页为空）；Count 是每页条数（<=0 时用官方默认 10）。
+ */
+export interface PanelCommentOptions {
+  cursor?: string;
+  count?: number;
+}
+
+/**
+ * ReplyCommentOptions 是二级回复流的一页请求。Cursor 是上一页给出的
+ * 游标（首页为空）；Count 是每页条数（<=0 时用官方默认 10）。
+ */
+export interface ReplyCommentOptions {
+  cursor?: string;
+  count?: number;
 }
 
