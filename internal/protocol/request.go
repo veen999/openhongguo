@@ -720,6 +720,76 @@ func ReplyListBody(commentID, episodeID, seriesID string, cursor string, count i
 	})
 }
 
+// SeriesReviewListBody is the comment/list body behind the 剧评 page
+// (whole-series scored reviews). Shape and enum values live-verified
+// anonymously 2026-12-05 against 《废土黑作坊》S1: group_type Book=1,
+// comment_source NovelBookComment=1, server_channel
+// NovelPlayletCommentInnerList=34, comment_type Book=2 (any other value
+// is a 103001 param error), sort SmartHot=1 (2 is likewise rejected),
+// business_param book_id=series id + need_count=true; a tag filter adds
+// business_param.tag_id (verified: narrows the list). It rides the same
+// PathCommentList route with the SERIES id as the path parameter, and
+// the response envelope matches the panel stream plus an extra block
+// (ai_summary / filter_tag / credibility) and per-item expand.score.
+func SeriesReviewListBody(seriesID, cursor string, count int, tagID string) ([]byte, error) {
+	aid, err := strconv.Atoi(AID)
+	if err != nil {
+		return nil, err
+	}
+	if count <= 0 {
+		count = 10
+	}
+	bp := map[string]any{
+		"book_id":    seriesID,
+		"need_count": true,
+	}
+	if tagID != "" {
+		bp["tag_id"] = tagID
+	}
+	return jsonMarshal(map[string]any{
+		"comment_source": 1,
+		"server_channel": 34,
+		"group_id":       seriesID,
+		"group_type":     1,
+		"comment_type":   2,
+		"sort":           1,
+		"business_param": bp,
+		"count":          count,
+		"cursor":         cursor,
+		"aid":            aid,
+	})
+}
+
+// SeriesReviewReplyBody is the reply/list body behind one review's
+// 二级回复 (live-verified anonymously 2026-12-05): same route as the
+// episode reply stream but comment_source NovelBookReply=501, channel
+// 34, comment_type Book=2, group_id=series id, group_type Book=1, and
+// business_param carries book_id + ref_comment_id (the parent review).
+func SeriesReviewReplyBody(commentID, seriesID, cursor string, count int) ([]byte, error) {
+	aid, err := strconv.Atoi(AID)
+	if err != nil {
+		return nil, err
+	}
+	if count <= 0 {
+		count = 10
+	}
+	return jsonMarshal(map[string]any{
+		"comment_source": 501,
+		"server_channel": 34,
+		"comment_id":     commentID,
+		"comment_type":   2,
+		"group_id":       seriesID,
+		"group_type":     1,
+		"business_param": map[string]any{
+			"book_id":        seriesID,
+			"ref_comment_id": commentID,
+		},
+		"count":  count,
+		"cursor": cursor,
+		"aid":    aid,
+	})
+}
+
 // SignedCategoryPairs is the ordered category-page query.
 func SignedCategoryPairs(id SearchIdentity, categoryID string, offset, count int) [][2]string {
 	return append(DeviceQueryPairs(id),

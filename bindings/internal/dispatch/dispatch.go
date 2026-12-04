@@ -262,6 +262,34 @@ var methods = map[string]method{
 		}
 		return c.CommentReplyList(ctx, commentID, episodeID, seriesID, o)
 	},
+	"seriesReviews": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
+		var seriesID string
+		var o sdk.SeriesReviewOptions
+		if err := arg(a, 0, &seriesID); err != nil {
+			return nil, err
+		}
+		if err := arg(a, 1, &o); err != nil {
+			return nil, err
+		}
+		return c.SeriesReviews(ctx, seriesID, o)
+	},
+	"seriesReviewReplies": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
+		var commentID, seriesID string
+		var o sdk.SeriesReviewReplyOptions
+		if err := arg(a, 0, &commentID); err != nil {
+			return nil, err
+		}
+		if err := arg(a, 1, &seriesID); err != nil {
+			return nil, err
+		}
+		if err := arg(a, 2, &o); err != nil {
+			return nil, err
+		}
+		return c.SeriesReviewReplies(ctx, commentID, seriesID, o)
+	},
+	"seriesReviewSummary": oneString(func(ctx context.Context, c *sdk.Client, id string) (any, error) {
+		return c.SeriesReviewSummary(ctx, id)
+	}),
 	"categories": oneString(func(ctx context.Context, c *sdk.Client, id string) (any, error) { return c.Categories(ctx, id) }),
 	"categoryLanding": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
 		var id string

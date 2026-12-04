@@ -564,6 +564,64 @@ type CommentPanelPage struct {
 	Total   int                `json:"total,omitempty"`
 }
 
+// SeriesReviewItem 是一条剧评（整部剧维度的带分评论，与分集评论面板是
+// 两条流，见 Client.SeriesReviews）。在面板条目字段之外多带：评分
+// （10 分制，服务端 expand.score）、评分后文案（expand.score_suffix_text，
+// 如「观看39分钟后点评」，服务端原文）、作者身份徽章（user_tag 的
+// user_title_info，如「出品方」，含官方给的文字/底色）与 VIP 图标。
+type SeriesReviewItem struct {
+	CommentPanelItem
+	Score          float64 `json:"score,omitempty"`
+	ScoreSuffix    string  `json:"score_suffix,omitempty"`
+	UserTitle      string  `json:"user_title,omitempty"`
+	UserTitleColor string  `json:"user_title_color,omitempty"`
+	UserTitleBg    string  `json:"user_title_bg,omitempty"`
+	VipIcon        string  `json:"vip_icon,omitempty"`
+}
+
+// ReviewFilterTag 是剧评页顶部的筛选标签（extra.filter_tag）：
+// 点选后以 TagID 重新请求列表（business_param.tag_id）。
+type ReviewFilterTag struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Count int64  `json:"count,omitempty"`
+}
+
+// ReviewAiItem 是 AI 剧评总结的一个维度（extra.ai_summary.items）。
+type ReviewAiItem struct {
+	Dimension string `json:"dimension"`
+	Text      string `json:"text"`
+}
+
+// SeriesReviewPage 是剧评流的一页。除评论条目与翻页游标外，首页还带
+// extra 区的整页数据：AI 总结（AiSummary 为总述，AiItems 为分维度）、
+// 筛选标签、可信分与打分人数、收藏数。翻页（带 cursor 的后续页）
+// 时这些字段服务端未必再给，调用方应保留首页的值。
+type SeriesReviewPage struct {
+	Items            []SeriesReviewItem `json:"items"`
+	Cursor           string             `json:"cursor,omitempty"`
+	HasMore          bool               `json:"has_more"`
+	Total            int                `json:"total,omitempty"`
+	AiSummary        string             `json:"ai_summary,omitempty"`
+	AiItems          []ReviewAiItem     `json:"ai_items,omitempty"`
+	FilterTags       []ReviewFilterTag  `json:"filter_tags,omitempty"`
+	CredibilityScore float64            `json:"credibility_score,omitempty"`
+	CredibilityCount int64              `json:"credibility_count,omitempty"`
+	CollectorsCount  int64              `json:"collectors_count,omitempty"`
+}
+
+// SeriesReviewSummary 是详情页剧评入口行要的摘要（旧版 book 剧评
+// 接口）：平台原文的人点评文案（如「114人点评」）、打分人数、评论数，
+// 以及首条剧评的评分与正文预览。整页数据走 SeriesReviews。
+type SeriesReviewSummary struct {
+	Context     string  `json:"context,omitempty"`
+	ScoreCount  int64   `json:"score_count,omitempty"`
+	CommentCnt  int64   `json:"comment_count,omitempty"`
+	FirstScore  float64 `json:"first_score,omitempty"`
+	FirstText   string  `json:"first_text,omitempty"`
+	HasFirst    bool    `json:"has_first"`
+}
+
 // DanmakuPage 是一集弹幕的一页：服务端按播放时间划出的一段（2026-11-11
 // 实测为 30 秒）。
 type DanmakuPage struct {

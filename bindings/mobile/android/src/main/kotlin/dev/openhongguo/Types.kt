@@ -255,6 +255,136 @@ data class CommentPanelPage(
 }
 
 /**
+ * SeriesReviewItem 是一条剧评（整部剧维度的带分评论，见
+ * Client.seriesReviews）。在面板条目字段之外多带评分（10 分制）、
+ * 评分后文案（如「观看39分钟后点评」）、身份徽章（出品方，含官方
+ * 给的文字/底色）与 VIP 图标。
+ */
+data class SeriesReviewItem(
+    val id: String = "",
+    val text: String = "",
+    val userId: String = "",
+    val nickname: String = "",
+    val avatar: String = "",
+    val diggCount: Long = 0L,
+    val replyCount: Long = 0L,
+    val createTimestamp: Long = 0L,
+    val offsetMs: Long = 0L,
+    val score: Double = 0.0,
+    val scoreSuffix: String = "",
+    val userTitle: String = "",
+    val userTitleColor: String = "",
+    val userTitleBg: String = "",
+    val vipIcon: String = "",
+) {
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): SeriesReviewItem = SeriesReviewItem(
+            id = o.opt("id").asString(),
+            text = o.opt("text").asString(),
+            userId = o.opt("user_id").asString(),
+            nickname = o.opt("nickname").asString(),
+            avatar = o.opt("avatar").asString(),
+            diggCount = o.opt("digg_count").asLong(),
+            replyCount = o.opt("reply_count").asLong(),
+            createTimestamp = o.opt("create_timestamp").asLong(),
+            offsetMs = o.opt("offset_ms").asLong(),
+            score = o.opt("score").asDouble(),
+            scoreSuffix = o.opt("score_suffix").asString(),
+            userTitle = o.opt("user_title").asString(),
+            userTitleColor = o.opt("user_title_color").asString(),
+            userTitleBg = o.opt("user_title_bg").asString(),
+            vipIcon = o.opt("vip_icon").asString(),
+        )
+    }
+}
+
+/** ReviewFilterTag 是剧评页顶部的筛选标签。 */
+data class ReviewFilterTag(
+    val id: String = "",
+    val name: String = "",
+    val count: Long = 0L,
+) {
+    companion object {
+        fun fromJson(o: JSONObject): ReviewFilterTag = ReviewFilterTag(
+            id = o.opt("id").asString(),
+            name = o.opt("name").asString(),
+            count = o.opt("count").asLong(),
+        )
+    }
+}
+
+/** ReviewAiItem 是 AI 剧评总结的一个维度。 */
+data class ReviewAiItem(
+    val dimension: String = "",
+    val text: String = "",
+) {
+    companion object {
+        fun fromJson(o: JSONObject): ReviewAiItem = ReviewAiItem(
+            dimension = o.opt("dimension").asString(),
+            text = o.opt("text").asString(),
+        )
+    }
+}
+
+/**
+ * SeriesReviewPage 是剧评流的一页。首页还带 AI 总结、筛选标签、
+ * 可信分与收藏数（extra 区）；翻页时这些字段可能不再下发。
+ */
+data class SeriesReviewPage(
+    val items: List<SeriesReviewItem> = emptyList(),
+    val cursor: String = "",
+    val hasMore: Boolean = false,
+    val total: Int = 0,
+    val aiSummary: String = "",
+    val aiItems: List<ReviewAiItem> = emptyList(),
+    val filterTags: List<ReviewFilterTag> = emptyList(),
+    val credibilityScore: Double = 0.0,
+    val credibilityCount: Long = 0L,
+    val collectorsCount: Long = 0L,
+) {
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): SeriesReviewPage = SeriesReviewPage(
+            items = o.opt("items").asList { SeriesReviewItem.fromJson(it.asObject()) },
+            cursor = o.opt("cursor").asString(),
+            hasMore = o.opt("has_more").asBoolean(),
+            total = o.opt("total").asInt(),
+            aiSummary = o.opt("ai_summary").asString(),
+            aiItems = o.opt("ai_items").asList { ReviewAiItem.fromJson(it.asObject()) },
+            filterTags = o.opt("filter_tags").asList { ReviewFilterTag.fromJson(it.asObject()) },
+            credibilityScore = o.opt("credibility_score").asDouble(),
+            credibilityCount = o.opt("credibility_count").asLong(),
+            collectorsCount = o.opt("collectors_count").asLong(),
+        )
+    }
+}
+
+/**
+ * SeriesReviewSummary 是详情页剧评入口行的摘要：平台原文的人点评
+ * 文案（如「114人点评」）、打分人数、评论数与首条剧评的评分/正文。
+ */
+data class SeriesReviewSummary(
+    val context: String = "",
+    val scoreCount: Long = 0L,
+    val commentCount: Long = 0L,
+    val firstScore: Double = 0.0,
+    val firstText: String = "",
+    val hasFirst: Boolean = false,
+) {
+    companion object {
+        fun fromJson(o: JSONObject): SeriesReviewSummary = SeriesReviewSummary(
+            context = o.opt("context").asString(),
+            scoreCount = o.opt("score_count").asLong(),
+            commentCount = o.opt("comment_count").asLong(),
+            firstScore = o.opt("first_score").asDouble(),
+            firstText = o.opt("first_text").asString(),
+            hasFirst = o.opt("has_first").asBoolean(),
+        )
+    }
+}
+
+/**
  * ContentKey 是受保护播放模型的 CENC（cenc-aes-ctr）内容密钥，
  * 由 sdk.ContentKey 还原。
  */
@@ -2179,6 +2309,36 @@ data class PanelCommentOptions(
  * 游标（首页为空）；Count 是每页条数（<=0 时用官方默认 10）。
  */
 data class ReplyCommentOptions(
+    val cursor: String? = null,
+    val count: Int? = null,
+) {
+    internal fun toJson(): JSONObject = JSONObject().apply {
+        cursor?.let { put("cursor", it) }
+        count?.let { put("count", it) }
+    }
+}
+
+/**
+ * SeriesReviewOptions 是剧评流的一页请求。Cursor 是上一页给出的游标
+ * （首页为空）；Count 是每页条数（<=0 时用 10）；TagID 非空时按该
+ * 筛选标签过滤。
+ */
+data class SeriesReviewOptions(
+    val cursor: String? = null,
+    val count: Int? = null,
+    val tagId: String? = null,
+) {
+    internal fun toJson(): JSONObject = JSONObject().apply {
+        cursor?.let { put("cursor", it) }
+        count?.let { put("count", it) }
+        tagId?.let { put("tag_id", it) }
+    }
+}
+
+/**
+ * SeriesReviewReplyOptions 是剧评二级回复流的一页请求。
+ */
+data class SeriesReviewReplyOptions(
     val cursor: String? = null,
     val count: Int? = null,
 ) {

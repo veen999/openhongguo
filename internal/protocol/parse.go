@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +15,75 @@ import (
 
 	"github.com/beilunyang/openhongguo/sdk/model"
 )
+
+// seasonTitleIndexRe 匹配标题末尾的「第X季」（X 为阿拉伯数字或中文数字）。
+var seasonTitleIndexRe = regexp.MustCompile(`第\s*([0-9]+|[一二三四五六七八九十百]+)\s*季\s*$`)
+
+// effectiveSeasonIndex 保证季序号可用：平台对刚上线的季会把 season_index
+// 下发为 0 并把该行插到季表最前面（2026-12-05 实测《废土黑作坊》第三季），
+// 原样透传会让排序与「第X季」标注全乱。raw>0 时以平台为准；否则从标题的
+// 「第X季」反推；标题也推不出时原样返回（调用方再兜底）。
+func effectiveSeasonIndex(title string, raw int) int {
+	if raw > 0 {
+		return raw
+	}
+	m := seasonTitleIndexRe.FindStringSubmatch(strings.TrimSpace(title))
+	if m == nil {
+		return raw
+	}
+	if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+		return n
+	}
+	if n := chineseNumberValue(m[1]); n > 0 {
+		return n
+	}
+	return raw
+}
+
+// httpsURL 把图片链接由 http 升为 https：App 的 Manifest 禁了明文流量
+// （usesCleartextTraffic=false），http 图片在端内永远加载失败；平台的
+// 图片 CDN（fqnovelpic / byteimg）均支持 https，实测 http 会 301 到 https。
+func httpsURL(u string) string {
+	if strings.HasPrefix(u, "http://") {
+		return "https://" + u[len("http://"):]
+	}
+	return u
+}
+
+// isHeicURL 判断头像链接是否以 .heic 结尾（问号前的路径部分）。
+func isHeicURL(u string) bool {
+	if i := strings.Index(u, "?"); i >= 0 {
+		u = u[:i]
+	}
+	return strings.HasSuffix(strings.ToLower(u), ".heic")
+}
+
+// chineseNumberValue 解析一..九十九类的中文数字（季号够用，兼顾百位）。
+func chineseNumberValue(s string) int {
+	digits := map[rune]int{'一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
+	total, current := 0, 0
+	for _, r := range s {
+		switch r {
+		case '十':
+			if current == 0 {
+				current = 1
+			}
+			total += current * 10
+			current = 0
+		case '百':
+			if current == 0 {
+				current = 1
+			}
+			total += current * 100
+			current = 0
+		default:
+			if d, ok := digits[r]; ok {
+				current = d
+			}
+		}
+	}
+	return total + current
+}
 
 // CatalogPage is a parsed anonymous catalog response.
 type CatalogPage struct {
@@ -1474,7 +1544,7 @@ func ParseAlbum(raw []byte, albumID string) (*model.Album, error) {
 			sid = r.Num.String()
 		}
 		seasons = append(seasons, model.Season{
-			SeriesID: sid, Title: r.Title, Index: r.Index,
+			SeriesID: sid, Title: r.Title, Index: effectiveSeasonIndex(r.Title, r.Index),
 			CoverURL: r.Cover, EpisodeCount: r.Count, Status: model.SeriesStatus(r.Status),
 		})
 	}
@@ -1822,7 +1892,7 @@ func ParseSeasons(raw []byte) ([]model.Season, error) {
 				}
 			}
 			out = append(out, model.Season{
-				SeriesID: r.ID.String(), Title: r.Title, Index: r.Index,
+				SeriesID: r.ID.String(), Title: r.Title, Index: effectiveSeasonIndex(r.Title, r.Index),
 				CoverURL: r.Cover, EpisodeCount: r.Count,
 				OnlineText: onlineText, ReserveText: reserveText,
 			})
@@ -2289,6 +2359,11 @@ type PanelCommentListResult struct {
 	Total   int
 }
 
+// SeriesReviewListResult wraps one parsed 剧评 page.
+type SeriesReviewListResult struct {
+	Page model.SeriesReviewPage
+}
+
 // ParsePanelCommentList parses one page of the panel comment stream.
 func ParsePanelCommentList(raw []byte) (*PanelCommentListResult, error) {
 	var env struct {
@@ -2421,6 +2496,211 @@ func ParseReplyList(raw []byte) (*PanelCommentListResult, error) {
 	return out, nil
 }
 
+// reviewUserTag extracts the identity badge （出品方 etc.) and VIP icon
+// from a review item's common.user_info.user_tag object. The badge text
+// and colors are server-issued (user_title_info[0]: zh_title + label
+// colors); the background ships as a color plus a separate hex-alpha
+// ("diaphaneity") string, composed here into #AARRGGBB form.
+func reviewUserTag(raw json.RawMessage) (title, titleColor, titleBg, vipIcon string) {
+	if len(raw) == 0 {
+		return "", "", "", ""
+	}
+	var tag struct {
+		VipIconURL    string `json:"vip_icon_url"`
+		UserTitleInfo []struct {
+			ZhTitle string `json:"zh_title"`
+			// label 是被转义成字符串的 JSON（实测如此），先按字符串
+			// 取出再解一层。
+			Label string `json:"label"`
+		} `json:"user_title_info"`
+	}
+	if err := json.Unmarshal(raw, &tag); err != nil {
+		return "", "", "", ""
+	}
+	vipIcon = httpsURL(tag.VipIconURL)
+	if len(tag.UserTitleInfo) == 0 {
+		return "", "", "", vipIcon
+	}
+	t := tag.UserTitleInfo[0]
+	title = t.ZhTitle
+	var label struct {
+		TitleText            string `json:"title_text"`
+		TitleDefaultColor    string `json:"title_default_color"`
+		BgDefaultColor       string `json:"bg_default_color"`
+		BgDefaultDiaphaneity string `json:"bg_default_diaphaneity"`
+	}
+	if t.Label != "" {
+		_ = json.Unmarshal([]byte(t.Label), &label)
+	}
+	if title == "" {
+		title = label.TitleText
+	}
+	titleColor = label.TitleDefaultColor
+	bg := label.BgDefaultColor
+	if bg != "" && len(label.BgDefaultDiaphaneity) == 2 && strings.HasPrefix(bg, "#") && len(bg) == 7 {
+		titleBg = "#" + label.BgDefaultDiaphaneity + bg[1:]
+	} else {
+		titleBg = bg
+	}
+	return title, titleColor, titleBg, vipIcon
+}
+
+// ParseSeriesReviewList parses a 剧评 list response (comment/list with
+// the book-shaped body, live-verified 2026-12-05). The envelope matches
+// the panel stream; per item it additionally reads expand.score /
+// expand.score_suffix_text and the user_tag identity badge, and from
+// data.extra the page-level blocks (ai_summary, filter_tag,
+// credibility, collectors).
+func ParseSeriesReviewList(raw []byte) (*SeriesReviewListResult, error) {
+	var env struct {
+		Code flexString `json:"code"`
+		Data struct {
+			List []struct {
+				Comment struct {
+					ID     flexString `json:"comment_id"`
+					Common struct {
+						CreateTimestamp flexInt64 `json:"create_timestamp"`
+						Content         struct {
+							Text string `json:"text"`
+						} `json:"content"`
+						UserInfo struct {
+							UserID   flexString      `json:"user_id"`
+							BaseInfo json.RawMessage `json:"base_info"`
+							UserTag  json.RawMessage `json:"user_tag"`
+						} `json:"user_info"`
+					} `json:"common"`
+					Expand struct {
+						Score           flexScore `json:"score"`
+						ScoreSuffixText string    `json:"score_suffix_text"`
+					} `json:"expand"`
+					Stat struct {
+						DiggCount  flexInt64 `json:"digg_count"`
+						ReplyCount flexInt64 `json:"reply_count"`
+					} `json:"stat"`
+				} `json:"comment"`
+			} `json:"data_list"`
+			Info  json.RawMessage `json:"common_list_info"`
+			Extra json.RawMessage `json:"extra"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if env.Code.String() != "" && env.Code.String() != "0" {
+		return nil, fmt.Errorf("series review list code %s", env.Code.String())
+	}
+	out := &SeriesReviewListResult{Page: model.SeriesReviewPage{Items: []model.SeriesReviewItem{}}}
+	var info struct {
+		Cursor  string `json:"cursor"`
+		HasMore bool   `json:"has_more"`
+	}
+	if len(env.Data.Info) > 0 {
+		_ = json.Unmarshal(env.Data.Info, &info)
+	}
+	out.Page.Cursor = info.Cursor
+	out.Page.HasMore = info.HasMore
+	out.Page.Total = panelCommentTotal(env.Data.Info, env.Data.Extra, info.Cursor)
+	if len(env.Data.Extra) > 0 {
+		var extra struct {
+			AiSummary struct {
+				OverallSummary string `json:"overall_summary"`
+				Items          []struct {
+					Dimension  string `json:"dimension"`
+					SubComment string `json:"sub_comment"`
+				} `json:"items"`
+			} `json:"ai_summary"`
+			FilterTag []struct {
+				TagID   flexString `json:"tag_id"`
+				TagName string     `json:"tag_name"`
+				Count   flexInt64  `json:"count"`
+			} `json:"filter_tag"`
+			CredibilityScore flexScore `json:"credibility_score"`
+			CredibilityCount flexInt64 `json:"credibility_score_count"`
+			CollectorsCount  flexInt64 `json:"collectors_count"`
+		}
+		if err := json.Unmarshal(env.Data.Extra, &extra); err == nil {
+			out.Page.AiSummary = extra.AiSummary.OverallSummary
+			for _, it := range extra.AiSummary.Items {
+				out.Page.AiItems = append(out.Page.AiItems, model.ReviewAiItem{Dimension: it.Dimension, Text: it.SubComment})
+			}
+			for _, t := range extra.FilterTag {
+				out.Page.FilterTags = append(out.Page.FilterTags, model.ReviewFilterTag{ID: t.TagID.String(), Name: t.TagName, Count: int64(t.Count)})
+			}
+			out.Page.CredibilityScore = float64(extra.CredibilityScore)
+			out.Page.CredibilityCount = int64(extra.CredibilityCount)
+			out.Page.CollectorsCount = int64(extra.CollectorsCount)
+		}
+	}
+	for _, row := range env.Data.List {
+		c := row.Comment
+		if c.Common.Content.Text == "" {
+			continue
+		}
+		nick, avatar := panelBaseInfo(c.Common.UserInfo.BaseInfo)
+		title, titleColor, titleBg, vipIcon := reviewUserTag(c.Common.UserInfo.UserTag)
+		out.Page.Items = append(out.Page.Items, model.SeriesReviewItem{
+			CommentPanelItem: model.CommentPanelItem{
+				ID:              c.ID.String(),
+				Text:            c.Common.Content.Text,
+				UserID:          c.Common.UserInfo.UserID.String(),
+				Nickname:        nick,
+				Avatar:          avatar,
+				DiggCount:       int64(c.Stat.DiggCount),
+				ReplyCount:      int64(c.Stat.ReplyCount),
+				CreateTimestamp: int64(c.Common.CreateTimestamp),
+			},
+			Score:          float64(c.Expand.Score),
+			ScoreSuffix:    c.Expand.ScoreSuffixText,
+			UserTitle:      title,
+			UserTitleColor: titleColor,
+			UserTitleBg:    titleBg,
+			VipIcon:        vipIcon,
+		})
+	}
+	return out, nil
+}
+
+// ParseSeriesReviewSummary parses the legacy book-review endpoint
+// behind the detail page's entry row (live-verified 2026-12-04/05):
+// data carries the platform's own people-count context string, the
+// score/comment counts and a flattened comment array whose score is a
+// string ("10", "8.5").
+func ParseSeriesReviewSummary(raw []byte) (*model.SeriesReviewSummary, error) {
+	var env struct {
+		Code flexString `json:"code"`
+		Data struct {
+			Context    string    `json:"context"`
+			ScoreCnt   flexInt64 `json:"score_cnt"`
+			CommentCnt flexInt64 `json:"comment_cnt"`
+			Comment    []struct {
+				Text  string    `json:"text"`
+				Score flexScore `json:"score"`
+			} `json:"comment"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if env.Code.String() != "" && env.Code.String() != "0" {
+		return nil, fmt.Errorf("series review summary code %s", env.Code.String())
+	}
+	out := &model.SeriesReviewSummary{
+		Context:    env.Data.Context,
+		ScoreCount: int64(env.Data.ScoreCnt),
+		CommentCnt: int64(env.Data.CommentCnt),
+	}
+	for _, cm := range env.Data.Comment {
+		if cm.Text == "" {
+			continue
+		}
+		out.FirstText = cm.Text
+		out.FirstScore = float64(cm.Score)
+		out.HasFirst = true
+		break
+	}
+	return out, nil
+}
+
 // panelBaseInfo extracts nickname and avatar URL from a comment item's
 // user_info.base_info object. The danmaku stream ships this object empty;
 // the panel stream populates it. Avatar may be a plain URL string or an
@@ -2443,6 +2723,16 @@ func panelBaseInfo(raw json.RawMessage) (string, string) {
 	}
 	nick := str("user_name", "nickname", "nick_name", "name")
 	avatar := str("user_avatar", "expand_user_avatar", "avatar_url", "avatar_thumb_url", "avatar_medium_url")
+	// user_avatar 有时是 .heic 链接（如剧评出品方头像），Coil 解不出会
+	// 留一个空色块；改取 expand_user_avatar 的 jpeg 版，取不到则留空
+	// （调用方按昵称首字兜底）。
+	if isHeicURL(avatar) {
+		avatar = str("expand_user_avatar", "avatar_url", "avatar_thumb_url", "avatar_medium_url")
+		if isHeicURL(avatar) {
+			avatar = ""
+		}
+	}
+	avatar = httpsURL(avatar)
 	if avatar == "" {
 		for _, k := range []string{"avatar", "avatar_thumb", "avatar_medium", "avatar_large"} {
 			switch v := m[k].(type) {

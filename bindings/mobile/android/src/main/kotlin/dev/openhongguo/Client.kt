@@ -260,6 +260,18 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
     suspend fun commentReplyList(commentId: String, episodeId: String, seriesId: String, options: ReplyCommentOptions = ReplyCommentOptions()): CommentPanelPage =
         CommentPanelPage.fromJson(call("commentReplyList", commentId, episodeId, seriesId, options.toJson()).asObject())
 
+    /** 一页剧评（整部剧的带分评论；首页带 AI 总结/筛选标签/可信分）；翻页把上一页的 cursor 填回 options，点标签把 tagId 填回 options。 */
+    suspend fun seriesReviews(seriesId: String, options: SeriesReviewOptions = SeriesReviewOptions()): SeriesReviewPage =
+        SeriesReviewPage.fromJson(call("seriesReviews", seriesId, options.toJson()).asObject())
+
+    /** 一条剧评的二级回复；翻页把上一页的 cursor 填回 options。 */
+    suspend fun seriesReviewReplies(commentId: String, seriesId: String, options: SeriesReviewReplyOptions = SeriesReviewReplyOptions()): CommentPanelPage =
+        CommentPanelPage.fromJson(call("seriesReviewReplies", commentId, seriesId, options.toJson()).asObject())
+
+    /** 详情页剧评入口行的摘要（人点评文案 + 首条剧评）。 */
+    suspend fun seriesReviewSummary(seriesId: String): SeriesReviewSummary =
+        SeriesReviewSummary.fromJson(call("seriesReviewSummary", seriesId).asObject())
+
     /** 书籍分类的标签页。 */
     suspend fun categories(categoryId: String): CategoryPage =
         CategoryPage.fromJson(call("categories", categoryId).asObject())

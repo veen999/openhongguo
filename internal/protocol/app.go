@@ -122,6 +122,12 @@ const (
 	// official APK's RPC stub (classes10.dex: "POST /novel/commentapi/
 	// reply/list/:comment_id/v1/"), live-verified 2026-11-22.
 	PathCommentReplyList = "/novel/commentapi/reply/list/%s/v1/"
+	// PathSeriesReviewSummary is the legacy UGC book-review endpoint
+	// behind the detail page's review entry row (people-count context
+	// string + first review). The full review page rides PathCommentList
+	// with the book-shaped body instead (see SeriesReviewListBody);
+	// live-verified anonymously 2026-12-04/05.
+	PathSeriesReviewSummary = "/reading/ugc/novel_comment/book/v1/"
 	// DefaultRankCell is the bookmall cell the 经典 channel serves for the
 	// ranking page (observed: algo 179 推荐榜).
 	DefaultRankCell = "7224069876808155173"
