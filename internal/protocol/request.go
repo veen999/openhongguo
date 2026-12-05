@@ -860,17 +860,18 @@ func SeriesBody(seriesID string) ([]byte, error) {
 // SeriesBatchBody asks multi_video_detail for several series, comma-joined
 // as the player sends them.
 func SeriesBatchBody(seriesIDs []string) ([]byte, error) {
+	// 与 SeriesDetailV1Body 同一版式（逗号拼接多 id）：旧版式
+	// （dr_scene=player + detail_page_version/source=7 的 biz_param）
+	// 2026-12-05 实测被服务端空回（HTTP 200 空 body），本版式
+	// 批量四条全部正常返回。
 	return jsonMarshal(map[string]any{
-		"series_id": strings.Join(seriesIDs, ","),
-		"dr_scene":  "player",
 		"biz_param": map[string]any{
-			"detail_page_version":       0,
-			"need_all_video_definition": false,
-			"need_mp4_align":            false,
-			"source":                    7,
+			"video_platform":            1024,
 			"use_os_player":             false,
-			"use_server_dns":            false,
+			"need_all_video_definition": true,
 		},
+		"series_id":    strings.Join(seriesIDs, ","),
+		"content_type": 1,
 	})
 }
 

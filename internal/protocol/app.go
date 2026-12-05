@@ -35,9 +35,15 @@ const (
 	PathCellChange = "/reading/bookapi/bookmall/cell/change/v"
 	PathSearch     = "/reading/bookapi/search/tab/v"
 	PathSeries     = "/novel/player/video_detail/v1/"
-	// PathSeriesBatch is the player's batch detail read (multi_video_detail,
-	// player scene; observed 2026-10-24).
-	PathSeriesBatch = "/novel/player/multi_video_detail/player/v1"
+	// PathSeriesBatch is the batch detail read (multi_video_detail).
+	// It used to carry the player scene segment (observed 2026-10-24),
+	// but by 2026-12-05 that shape is answered with an empty 200 body
+	// while the scene-less V1 shape (same as PathSeriesDetailV1)
+	// serves comma-joined multi-id requests normally — probed live:
+	// Batch[4] returns full details incl. video_relate_book. The two
+	// constants now name the same path; the batch body follows the
+	// V1 flavour (see SeriesBatchBody).
+	PathSeriesBatch = "/novel/player/multi_video_detail/v1/"
 	// PathSeriesDetailV1 是 multi_video_detail 的无场景段版式
 	// （2026-11-25 探针实证：全量详情含 video_relate_book，签名
 	// 家族与 /player/ 版同源）。详情页优先走它，失败回退批量版。

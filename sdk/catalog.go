@@ -51,6 +51,11 @@ const (
 // Discover 加载书城的一个频道，默认是“推荐”。首页由 tab 预加载和第一个不限量的
 // cell/change 页组成。带游标时只加载下一个 cell/change 页。
 func (c *Client) Discover(ctx context.Context, opts DiscoverOptions) (*Page[model.SeriesSummary], error) {
+	if opts.Cursor != "" {
+		// 续页游标绑旧设备的会话：换设备重试必然再失败（且白耗
+		// 注册次数），失败原样上抛，调用方丢游标重拉第一页。
+		ctx = context.WithValue(ctx, noAutoResetKey{}, true)
+	}
 	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*Page[model.SeriesSummary], error) {
 		channel, err := protocol.ResolveDiscoverChannel(opts.Channel)
 		if err != nil {

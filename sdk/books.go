@@ -121,7 +121,11 @@ func (c *Client) RelatedVideo(ctx context.Context, bookID string) ([]model.Relat
 // related_novel_book_id（短剧→小说方向是通的），于是以小说
 // 标题搜索短剧、对候选批量取详情、只保留
 // related_novel_book_id 与本书一致的——核对是精确等值，不是
-// 标题模糊匹配。2026-11-25 双例实证：《仙界闭关小能手》→
+// 标题模糊匹配。2026-12-05 修复：批量详情旧请求版式被服务端
+// 空回，RelatedDramas 一步报错、整区消失（《废土黑作坊》用户
+// 实报）；批量已换 V1 版式（见 SeriesBatchBody），且候选改为
+// 扫 3 页搜索（第一页不稳定、主要改编常在第二页）。
+// 2026-11-25 双例实证：《仙界闭关小能手》→
 // 《聚宝仙盆之杂灵根才是真BOSS》季条目命中，同页其他候选被
 // 正确滤除；《开局迎娶亡国女帝，系统激活！》→《乱世边军：
 // 儒骨人屠》命中。同一合集（多季）只留搜索序最靠前的一条。
@@ -137,13 +141,41 @@ func (c *Client) RelatedDramas(ctx context.Context, bookID string) ([]model.Rela
 	if book.Title == "" {
 		return nil, nil
 	}
-	page, err := c.Search(ctx, book.Title, SearchOptions{})
-	if err != nil {
-		return nil, err
+	// 候选收集：搜索排序带随机性且第一页只有 3~4 条、还不稳定
+	// （2026-12-05《废土黑作坊》实测：全名查询会把主要改编挤出
+	// 候选集，而冒号前的主标题查询第一页就给全）。故两个查询
+	// 都扫：全名 + 主标题（冒号前段），各扫 3 页，id 去重合并，
+	// 上限 40 条；核对仍靠 related_novel_book_id 精确等值，候选
+	// 宽一点不误伤。
+	queries := []string{book.Title}
+	if i := strings.IndexAny(book.Title, "：:"); i > 0 {
+		if head := strings.TrimSpace(book.Title[:i]); head != "" && head != book.Title {
+			queries = append(queries, head)
+		}
 	}
-	ids := make([]string, 0, len(page.Items))
-	for _, it := range page.Items {
-		ids = append(ids, it.ID)
+	ids := make([]string, 0, 24)
+	seenID := map[string]bool{}
+	for qi, q := range queries {
+		pager := c.SearchPager(q, SearchOptions{})
+		for pg := 0; pg < 3 && len(ids) < 40; pg++ {
+			items, more, err := pager.Next(ctx)
+			if err != nil {
+				if qi == 0 && pg == 0 {
+					return nil, err
+				}
+				break
+			}
+			for _, it := range items {
+				if it.ID == "" || seenID[it.ID] {
+					continue
+				}
+				seenID[it.ID] = true
+				ids = append(ids, it.ID)
+			}
+			if !more {
+				break
+			}
+		}
 	}
 	if len(ids) == 0 {
 		return nil, nil
@@ -152,29 +184,45 @@ func (c *Client) RelatedDramas(ctx context.Context, bookID string) ([]model.Rela
 	if err != nil {
 		return nil, err
 	}
+	// 同一合集（多季）只出一张卡：代表取季号最小的一季（搜索序
+	// 不稳定，先命中哪季全看运气——2026-12-05 实测同批候选里
+	// 第三季排在第一季前面，卡面会误挂「第三季」）。季号相同时
+	// 先到者胜；无合集的独立改编各自成卡。卡片顺序按代表在
+	// 候选详情里的出现顺序。
 	out := make([]model.RelatedVideo, 0, len(details))
-	seenAlbum := map[string]bool{}
+	repAt := map[string]int{}     // albumID -> out 中代表卡的下标
+	repSeason := map[string]int{} // albumID -> 已选代表的季号
 	for _, d := range details {
 		s := d.Series
 		if s.RelatedNovelBookID != bookID {
 			continue
 		}
-		if s.RelatedAlbumID != "" {
-			if seenAlbum[s.RelatedAlbumID] {
-				continue
-			}
-			seenAlbum[s.RelatedAlbumID] = true
-		}
 		sub := s.HeatText
 		if s.EpisodeCount > 0 {
 			sub = fmt.Sprintf("共%d集", s.EpisodeCount)
 		}
-		out = append(out, model.RelatedVideo{
+		card := model.RelatedVideo{
 			VideoVersionID: s.ID,
 			Title:          s.Title,
 			Cover:          s.CoverURL,
 			SubTitle:       sub,
-		})
+		}
+		if s.RelatedAlbumID == "" {
+			out = append(out, card)
+			continue
+		}
+		if at, ok := repAt[s.RelatedAlbumID]; ok {
+			// 已有代表：季号更小才替换（需要拿到已选代表的季号，
+			// 另存一份）。
+			if s.SeasonIndex > 0 && (repSeason[s.RelatedAlbumID] == 0 || s.SeasonIndex < repSeason[s.RelatedAlbumID]) {
+				out[at] = card
+				repSeason[s.RelatedAlbumID] = s.SeasonIndex
+			}
+			continue
+		}
+		repAt[s.RelatedAlbumID] = len(out)
+		repSeason[s.RelatedAlbumID] = s.SeasonIndex
+		out = append(out, card)
 	}
 	return out, nil
 }

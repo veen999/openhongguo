@@ -1329,10 +1329,13 @@ func TestGetSeriesBatchChunksAndKeepsOrder(t *testing.T) {
 			_, _ = w.Write(fixture(t, "register-response.json"))
 		case protocol.PathSeriesBatch:
 			var body struct {
-				SeriesID string `json:"series_id"`
-				Scene    string `json:"dr_scene"`
+				SeriesID    string `json:"series_id"`
+				ContentType int    `json:"content_type"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Scene != "player" {
+			// 批量请求体 2026-12-05 换 V1 版式（旧 dr_scene 版式被
+			// 服务端空回）：断言 content_type=1 在位即可，分块/顺序
+			// 才是本用例的主题。
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ContentType != 1 {
 				t.Errorf("body = %+v err %v", body, err)
 			}
 			asked = append(asked, strings.Split(body.SeriesID, ","))
