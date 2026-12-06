@@ -3,8 +3,11 @@ package sdk
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
+	"sync"
 
 	"github.com/beilunyang/openhongguo/internal/protocol"
 	"github.com/beilunyang/openhongguo/internal/protocol/sign"
@@ -141,62 +144,198 @@ func (c *Client) RelatedDramas(ctx context.Context, bookID string) ([]model.Rela
 	if book.Title == "" {
 		return nil, nil
 	}
-	// 候选收集：搜索排序带随机性且第一页只有 3~4 条、还不稳定
+	// 候选收集分轮进行。首轮按小说标题查（全名 + 冒号前主标题，
+	// 各扫 3 页）：搜索排序带随机性且第一页只有 3~4 条、还不稳定
 	// （2026-12-05《废土黑作坊》实测：全名查询会把主要改编挤出
-	// 候选集，而冒号前的主标题查询第一页就给全）。故两个查询
-	// 都扫：全名 + 主标题（冒号前段），各扫 3 页，id 去重合并，
-	// 上限 40 条；核对仍靠 related_novel_book_id 精确等值，候选
-	// 宽一点不误伤。
-	queries := []string{book.Title}
-	if i := strings.IndexAny(book.Title, "：:"); i > 0 {
-		if head := strings.TrimSpace(book.Title[:i]); head != "" && head != book.Title {
-			queries = append(queries, head)
-		}
-	}
-	ids := make([]string, 0, 24)
+	// 候选集，而主标题查询第一页就给全）。
+	//
+	// 但只按书名查有个结构性盲区（2026-12-06 用户实报
+	// 《车越粉人越狠这榜一我当定了》）：同 IP 改编的剧名可以和
+	// 书名几乎不沾边（本书实际有 6 个合集的改编，书名查询只够
+	// 着 2 个；其余如《公路求生榜一说他要走到公路尽头》与书名
+	// 只共「榜一」二字）。改编之间却共享品牌词干（都挂着
+	// 「公路求生榜一说她要走到公路尽头」一类长词干），故首轮
+	// 命中后以命中剧名为种子再扩展检索（全名 + 主标题，各扫
+	// 2 页），新命中继续作种子，最多扩展 2 轮；某轮没有新合集
+	// 就停。每轮新候选都过同一道精确等值核对，候选放宽不误伤。
 	seenID := map[string]bool{}
-	for qi, q := range queries {
-		pager := c.SearchPager(q, SearchOptions{})
-		for pg := 0; pg < 3 && len(ids) < 40; pg++ {
-			items, more, err := pager.Next(ctx)
-			if err != nil {
-				if qi == 0 && pg == 0 {
-					return nil, err
-				}
-				break
+	var hitOrder []string
+	hitByID := map[string]*model.Series{}
+	seenAlbum := map[string]bool{}
+
+	// collect 并行收集候选：每个检索式一个 pager（页内仍串行翻页），
+	// 检索式之间并发（上限 4——再高同一设备身份容易被平台限流）。
+	// 结果按检索式顺序合并去重，capTotal 在合并时生效。
+	// 同一组检索式跑两趟（sweeps=2）：平台搜索排序带随机性，第二趟
+	// 是另一副牌面，能捞回第一趟被挤出候选窗的合集（2026-12-07
+	// 用户真机实报：单趟只出 2 张卡且全程串行要 ~20s）。
+	//
+	// 时间预算（同日探针实测：单次搜索调用时延方差极大，慢页能到
+	// 数十秒——串行翻页会被一页拖死）：全部收集阶段共享 20s 预算，
+	// 单页调用再套 8s 超时，超时即放弃该检索式的后续页；已收集的
+	// 候选照常进核对，慢只会少捞、不会拖垮整行。核对（check）走
+	// 原始 ctx，不吃收集预算。
+	collectCtx, stopCollect := context.WithTimeout(ctx, 25*time.Second)
+	defer stopCollect()
+	collect := func(queries []string, pages, capTotal, sweeps int) []string {
+		var ids []string
+		for sweep := 0; sweep < sweeps && len(seenID) < capTotal; sweep++ {
+			perQuery := make([][]string, len(queries))
+			var wg sync.WaitGroup
+			sem := make(chan struct{}, 4)
+			for qi, q := range queries {
+				wg.Add(1)
+				go func(qi int, q string) {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					pager := c.SearchPager(q, SearchOptions{})
+					var got []string
+					for pg := 0; pg < pages; pg++ {
+						pageCtx, cancelPage := context.WithTimeout(collectCtx, 8*time.Second)
+						items, more, err := pager.Next(pageCtx)
+						cancelPage()
+						if err != nil {
+							break
+						}
+						for _, it := range items {
+							if it.ID != "" {
+								got = append(got, it.ID)
+							}
+						}
+						if !more {
+							break
+						}
+					}
+					perQuery[qi] = got
+				}(qi, q)
 			}
-			for _, it := range items {
-				if it.ID == "" || seenID[it.ID] {
-					continue
+			wg.Wait()
+			for _, got := range perQuery {
+				for _, id := range got {
+					if seenID[id] || len(seenID) >= capTotal {
+						continue
+					}
+					seenID[id] = true
+					ids = append(ids, id)
 				}
-				seenID[it.ID] = true
-				ids = append(ids, it.ID)
-			}
-			if !more {
-				break
 			}
 		}
+		return ids
 	}
+	// check 把一批候选过批量详情 + 精确等值核对，返回本批新命中
+	// 的剧（按详情序）。首轮的批量错误是致命的（整区靠它），
+	// 扩展轮的错误由调用方吞掉（已有命中不受影响）。
+	check := func(ids []string) ([]*model.Series, error) {
+		if len(ids) == 0 {
+			return nil, nil
+		}
+		// 批量详情按 10 个一包并发拉（上限 3 包）：GetSeriesBatch 内部
+		// 是串行分包，候选一多核对本身就要十几秒（探针实测 34 个
+		// 候选串行 9s）。按包序合并，结果顺序与串行一致。
+		var chunks [][]string
+		for start := 0; start < len(ids); start += 10 {
+			chunks = append(chunks, ids[start:min(start+10, len(ids))])
+		}
+		perChunk := make([][]model.SeriesDetail, len(chunks))
+		chunkErrs := make([]error, len(chunks))
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 3)
+		for ci, chunk := range chunks {
+			wg.Add(1)
+			go func(ci int, chunk []string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				perChunk[ci], chunkErrs[ci] = c.GetSeriesBatch(ctx, chunk)
+			}(ci, chunk)
+		}
+		wg.Wait()
+		var details []model.SeriesDetail
+		for ci := range chunks {
+			if chunkErrs[ci] != nil {
+				return nil, chunkErrs[ci]
+			}
+			details = append(details, perChunk[ci]...)
+		}
+		var hits []*model.Series
+		for _, d := range details {
+			s := d.Series
+			if s.RelatedNovelBookID != bookID {
+				continue
+			}
+			if _, dup := hitByID[s.ID]; dup {
+				continue
+			}
+			hitByID[s.ID] = s
+			hitOrder = append(hitOrder, s.ID)
+			hits = append(hits, s)
+		}
+		return hits, nil
+	}
+
+	ids := collect(titleQueries(book.Title), 2, 48, 2)
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	details, err := c.GetSeriesBatch(ctx, ids)
+	hits, err := check(ids)
 	if err != nil {
 		return nil, err
+	}
+	for _, s := range hits {
+		seenAlbum[s.RelatedAlbumID] = true
+	}
+	// 扩展轮：种子 = 上一轮新命中剧的标题（全名 + 主标题 + 词干），
+	// 每轮最多取 6 部新命中作种子；全局候选上限 120。第一扩展轮
+	// 同样跑两趟捞漏，第二轮单趟收尾。
+	for round := 0; round < 2 && len(hits) > 0; round++ {
+		var queries []string
+		seenQ := map[string]bool{}
+		for _, title := range seedTitles(hits) {
+			for _, q := range titleQueries(title) {
+				if !seenQ[q] {
+					seenQ[q] = true
+					queries = append(queries, q)
+				}
+			}
+		}
+		sweeps := 1
+		if round == 0 {
+			sweeps = 2
+		}
+		newIDs := collect(queries, 2, 120, sweeps)
+		if len(newIDs) == 0 {
+			break
+		}
+		newHits, err := check(newIDs)
+		if err != nil || len(newHits) == 0 {
+			break
+		}
+		freshAlbum := false
+		for _, s := range newHits {
+			if !seenAlbum[s.RelatedAlbumID] {
+				seenAlbum[s.RelatedAlbumID] = true
+				freshAlbum = true
+			}
+		}
+		if !freshAlbum {
+			break
+		}
+		hits = newHits
+	}
+	if len(hitOrder) == 0 {
+		return nil, nil
 	}
 	// 同一合集（多季）只出一张卡：代表取季号最小的一季（搜索序
 	// 不稳定，先命中哪季全看运气——2026-12-05 实测同批候选里
 	// 第三季排在第一季前面，卡面会误挂「第三季」）。季号相同时
 	// 先到者胜；无合集的独立改编各自成卡。卡片顺序按代表在
 	// 候选详情里的出现顺序。
-	out := make([]model.RelatedVideo, 0, len(details))
+	out := make([]model.RelatedVideo, 0, len(hitOrder))
 	repAt := map[string]int{}     // albumID -> out 中代表卡的下标
 	repSeason := map[string]int{} // albumID -> 已选代表的季号
-	for _, d := range details {
-		s := d.Series
-		if s.RelatedNovelBookID != bookID {
-			continue
-		}
+	for _, id := range hitOrder {
+		s := hitByID[id]
 		sub := s.HeatText
 		if s.EpisodeCount > 0 {
 			sub = fmt.Sprintf("共%d集", s.EpisodeCount)
@@ -225,4 +364,83 @@ func (c *Client) RelatedDramas(ctx context.Context, bookID string) ([]model.Rela
 		out = append(out, card)
 	}
 	return out, nil
+}
+
+// seedTitles 从一轮新命中里挑扩展检索的种子标题：每个合集只取
+// 季号最小的一部的标题（同合集各季标题只差季号，重复搜无益），
+// 无合集的各自入选；最多 6 个种子，控制扩展轮的请求量。
+func seedTitles(hits []*model.Series) []string {
+	best := map[string]*model.Series{}
+	var order []string
+	for _, s := range hits {
+		key := s.RelatedAlbumID
+		if key == "" {
+			key = "single:" + s.ID
+		}
+		cur, ok := best[key]
+		if !ok {
+			best[key] = s
+			order = append(order, key)
+			continue
+		}
+		if s.SeasonIndex > 0 && (cur.SeasonIndex == 0 || s.SeasonIndex < cur.SeasonIndex) {
+			best[key] = s
+		}
+	}
+	titles := make([]string, 0, len(order))
+	for _, key := range order {
+		titles = append(titles, best[key].Title)
+		if len(titles) >= 6 {
+			break
+		}
+	}
+	return titles
+}
+
+// titleQueries 给一个标题派生检索式：全名 + 冒号前主标题
+// （主标题查询的排序与全名不同，主要改编常被全名查询挤出、
+// 被主标题捞回——2026-12-05《废土黑作坊》实测）+ 词干（剥掉
+// 「第X季/弹/部」「合集」与括号尾缀：同 IP 各季的剧名常只差
+// 季尾缀，词干查询能把兄弟季一把捞回——2026-12-07 补）。
+func titleQueries(title string) []string {
+	queries := []string{title}
+	seen := map[string]bool{title: true}
+	add := func(q string) {
+		if q != "" && !seen[q] {
+			seen[q] = true
+			queries = append(queries, q)
+		}
+	}
+	if i := strings.IndexAny(title, "：:"); i > 0 {
+		add(strings.TrimSpace(title[:i]))
+	}
+	add(titleStem(title))
+	return queries
+}
+
+var seasonTailRe = regexp.MustCompile(`第[0-9一二三四五六七八九十百]+[季弹部]$`)
+
+// titleStem 剥掉标题尾部的季号/合集/括号尾缀，得到同 IP 共享的
+// 品牌词干。词干短于 4 个字时不用（太泛会灌爆候选集）。
+func titleStem(title string) string {
+	s := strings.TrimSpace(title)
+	for {
+		prev := s
+		if strings.HasSuffix(s, "）") || strings.HasSuffix(s, ")") {
+			if i := strings.LastIndexAny(s, "（("); i > 0 {
+				s = strings.TrimSpace(s[:i])
+			}
+		}
+		s = strings.TrimSuffix(s, "合集")
+		if loc := seasonTailRe.FindStringIndex(s); loc != nil && loc[0] > 0 {
+			s = strings.TrimSpace(s[:loc[0]])
+		}
+		if s == prev {
+			break
+		}
+	}
+	if len([]rune(s)) < 4 {
+		return ""
+	}
+	return s
 }
