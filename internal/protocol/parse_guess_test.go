@@ -83,6 +83,30 @@ func TestParseCellChangePosts(t *testing.T) {
 	}
 }
 
+// TestParseCellChangePostsDedupes 同一篇帖子出现在同一页两个 504 cell
+// 里时只留第一次出现的（2026-12-07 用户录屏：同一张 504 卡在网格里
+// 反复出现；服务端一页里重复下发同一 post_id 时 App 侧去重兜不住
+// 首批，必须在解析层拦住）。
+func TestParseCellChangePostsDedupes(t *testing.T) {
+	raw := []byte(`{"code":0,"data":{"cell_view":{"cell_data":[
+		{"show_type":504,"post_data":[{"post_id":"111","content":"{\"materials\":[],\"skeleton\":{\"data\":\"<h1>标题A</h1>\"}}"}]},
+		{"show_type":504,"post_data":[{"post_id":"111","content":"{\"materials\":[],\"skeleton\":{\"data\":\"<h1>标题A</h1>\"}}"},{"post_id":"222","content":"{\"materials\":[],\"skeleton\":{\"data\":\"<h1>标题B</h1>\"}}"}]}
+	]}}}`)
+	posts, err := ParseCellChangePosts(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 2 {
+		t.Fatalf("got %d posts, want 2 (dup post 111 dropped)", len(posts))
+	}
+	if posts[0].PostID != "111" || posts[0].Title != "标题A" {
+		t.Errorf("posts[0] = %+v, want id 111 / 标题A", posts[0])
+	}
+	if posts[1].PostID != "222" || posts[1].Title != "标题B" {
+		t.Errorf("posts[1] = %+v, want id 222 / 标题B", posts[1])
+	}
+}
+
 // TestDecodeCellChangeIDs 用废土 557 的真实 cell_url 验证三层解码。
 func TestDecodeCellChangeIDs(t *testing.T) {
 	cellURL := "dragon8662://lynxview?loadingButHideByFront=1&hideStatusBar=1&hideLoading=0&hideNavigationBar=1&customBrightnessScheme=1&url=sslocal%3A%2F%2Flynxview%3Fthread_strategy%3D2%26surl%3Dhttps%253A%252F%252Freading.snssdk.com%252Freading_offline%252Fnrlynx%252Fhot-short-series-list%252Ftemplate.js%253Fcategory_id%253D0%2526cell_gender%253D1%2526cell_name%253D%2525E5%252589%252587%2525E5%25258D%252595%2525E5%2525B9%2525BF%2525E5%25259C%2525BA%2526plan_id%253D7231099321918160954%2526tab_type%253D8%2526cell_id%253D7356449829414780990%2526stick_ids%253D7715800223003738649%252C7"

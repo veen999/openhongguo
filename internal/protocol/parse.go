@@ -3998,6 +3998,9 @@ func ParseCellChangePosts(raw []byte) ([]model.GuessPost, error) {
 		return nil, fmt.Errorf("cell change posts: code %d", env.Code)
 	}
 	var out []model.GuessPost
+	// 同一篇帖子可能出现在同一页的两个 cell 里：按 post_id 去重（只留
+	// 第一次出现的；空 post_id 的不参与去重判定，免得误杀）。
+	seenPost := map[string]bool{}
 	for _, cd := range env.Data.View.CellData {
 		if cd.ShowType != 504 || len(cd.PostData) == 0 {
 			continue
@@ -4006,6 +4009,12 @@ func ParseCellChangePosts(raw []byte) ([]model.GuessPost, error) {
 			post, err := parseCellChangePost(pd.PostID, pd.Content)
 			if err != nil || post.Title == "" {
 				continue
+			}
+			if post.PostID != "" {
+				if seenPost[post.PostID] {
+					continue
+				}
+				seenPost[post.PostID] = true
 			}
 			out = append(out, post)
 		}
