@@ -1,0 +1,83 @@
+package model
+
+// GuessYouLike 是详情页「猜你喜欢」区的一次取回：plan 506 格。
+// 507 短剧直出；506 全是 557 图文贴时展开 cell/change 拿 504 帖子，
+// 两者不同时出现（帖子只在没有短剧时展开）。推荐位每次轮换，不缓存。
+type GuessYouLike struct {
+	Dramas []GuessDrama `json:"dramas,omitempty"`
+	Posts  []GuessPost  `json:"posts,omitempty"`
+}
+
+// GuessDrama 是 506 里 507 子 cell 的一部短剧。
+type GuessDrama struct {
+	SeriesID string `json:"series_id"`
+	Title    string `json:"title"`
+	// Cover 是 507 下发的 .heic 封面（带签名的 fqnovelpic 链接，有过期时间）。
+	Cover string `json:"cover,omitempty"`
+	// RecText 是服务端原样下发的热度文案，如「7368万热度」，直接展示。
+	RecText string `json:"rec_text,omitempty"`
+	Score   string `json:"score,omitempty"`
+	// EpisodeCount 是集数；0 表示待上线（与 content_type=1007 同义）。
+	EpisodeCount int `json:"episode_count"`
+	// Tags 是 category_schema 拆出的标签，App 取前 3 个展示。
+	Tags []string `json:"tags,omitempty"`
+	// ContentType 是 507 的内容类型：1 真人剧、1004 漫剧、1007 待上线。
+	ContentType int `json:"content_type,omitempty"`
+	// Vertical 是竖屏剧：封面高比 3:4；横屏剧封面宽比 4:3。
+	Vertical bool `json:"vertical"`
+	// Upcoming 是待上线（集数为 0 或 content_type=1007）。
+	Upcoming bool `json:"upcoming"`
+	// FallbackCover 是批量详情取到的 JPEG 封面：.heic 在真机上解不出来时兜底用。
+	FallbackCover string `json:"fallback_cover,omitempty"`
+}
+
+// GuessPost 是 cell/change 展开后的一篇 504 帖子（剧单广场）：
+// 标题、正文（按 skeleton 顺序）、配图、帖子里的剧。作者、点赞数、
+// 评论数接口里没有，不造假、不展示。
+type GuessPost struct {
+	PostID string `json:"post_id"`
+	Title  string `json:"title"`
+	// Cover 是帖子的第一张 img-list 配图（.heic），剧单卡的封面就用它。
+	Cover string `json:"cover,omitempty"`
+	// FallbackCover 是同一张配图的未签名 bytedance 原图链接（datas[0].web_uri）：
+	// .heic 在真机上解不出来时兜底用，空表示没有。
+	FallbackCover string `json:"fallback_cover,omitempty"`
+	// Segments 是正文段落，按 skeleton 里的出现顺序：文字段与配图交错。
+	Segments []GuessSegment `json:"segments,omitempty"`
+	// Members 是帖子里的剧（series_card_id 批量换详情后），按帖子里的出现顺序。
+	Members []GuessMember `json:"members,omitempty"`
+}
+
+// GuessSegment 是帖子正文的一段：文字或配图。
+type GuessSegment struct {
+	// Kind 是段落类型："text" 文字、"image" 配图。
+	Kind string `json:"kind"`
+	// Parts 是文字段的片段：普通文字与 #话题 交错，话题段橙色显示。
+	Parts []GuessTextPart `json:"parts,omitempty"`
+	// URL 是配图的地址（img-list 的 web_url，.heic）。
+	// FallbackURL 是同一张配图的未签名原图链接（datas[0].web_uri），.heic 解不出来时兜底用。
+	// Width/Height 是原图尺寸（接口给了才填，供 App 按比例排版）。
+	URL         string `json:"url,omitempty"`
+	FallbackURL string `json:"fallback_url,omitempty"`
+	Width       int    `json:"width,omitempty"`
+	Height      int    `json:"height,omitempty"`
+}
+
+// GuessTextPart 是文字段里的一个片段。
+type GuessTextPart struct {
+	Text string `json:"text"`
+	// Topic 是 #话题：橙色显示，v1 不做点开动作。
+	Topic bool `json:"topic"`
+}
+
+// GuessMember 是帖子里的一部剧。
+type GuessMember struct {
+	SeriesID string `json:"series_id"`
+	Title    string `json:"title"`
+	// EpisodeCount 是集数。
+	EpisodeCount int `json:"episode_count"`
+	// Cover 是批量详情取到的封面（JPEG）。
+	Cover string `json:"cover,omitempty"`
+	// Heat 是详情里的原始热度分（批量详情给了才填）。
+	Heat int64 `json:"heat,omitempty"`
+}

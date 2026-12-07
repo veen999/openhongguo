@@ -299,6 +299,138 @@ export interface FilterRow {
 }
 
 /**
+ * GuessDrama 是 506 里 507 子 cell 的一部短剧。
+ */
+export interface GuessDrama {
+  series_id: string;
+  title: string;
+  /**
+   * Cover 是 507 下发的 .heic 封面（带签名的 fqnovelpic 链接，有过期时间）。
+   */
+  cover?: string;
+  /**
+   * RecText 是服务端原样下发的热度文案，如「7368万热度」，直接展示。
+   */
+  rec_text?: string;
+  score?: string;
+  /**
+   * EpisodeCount 是集数；0 表示待上线（与 content_type=1007 同义）。
+   */
+  episode_count: number;
+  /**
+   * Tags 是 category_schema 拆出的标签，App 取前 3 个展示。
+   */
+  tags?: string[];
+  /**
+   * ContentType 是 507 的内容类型：1 真人剧、1004 漫剧、1007 待上线。
+   */
+  content_type?: number;
+  /**
+   * Vertical 是竖屏剧：封面高比 3:4；横屏剧封面宽比 4:3。
+   */
+  vertical: boolean;
+  /**
+   * Upcoming 是待上线（集数为 0 或 content_type=1007）。
+   */
+  upcoming: boolean;
+  /**
+   * FallbackCover 是批量详情取到的 JPEG 封面：.heic 在真机上解不出来时兜底用。
+   */
+  fallback_cover?: string;
+}
+
+/**
+ * GuessMember 是帖子里的一部剧。
+ */
+export interface GuessMember {
+  series_id: string;
+  title: string;
+  /**
+   * EpisodeCount 是集数。
+   */
+  episode_count: number;
+  /**
+   * Cover 是批量详情取到的封面（JPEG）。
+   */
+  cover?: string;
+  /**
+   * Heat 是详情里的原始热度分（批量详情给了才填）。
+   */
+  heat?: number;
+}
+
+/**
+ * GuessPost 是 cell/change 展开后的一篇 504 帖子（剧单广场）：
+ * 标题、正文（按 skeleton 顺序）、配图、帖子里的剧。作者、点赞数、
+ * 评论数接口里没有，不造假、不展示。
+ */
+export interface GuessPost {
+  post_id: string;
+  title: string;
+  /**
+   * Cover 是帖子的第一张 img-list 配图（.heic），剧单卡的封面就用它。
+   */
+  cover?: string;
+  /**
+   * FallbackCover 是同一张配图的未签名 bytedance 原图链接（datas[0].web_uri）：
+   * .heic 在真机上解不出来时兜底用，空表示没有。
+   */
+  fallback_cover?: string;
+  /**
+   * Segments 是正文段落，按 skeleton 里的出现顺序：文字段与配图交错。
+   */
+  segments?: GuessSegment[];
+  /**
+   * Members 是帖子里的剧（series_card_id 批量换详情后），按帖子里的出现顺序。
+   */
+  members?: GuessMember[];
+}
+
+/**
+ * GuessSegment 是帖子正文的一段：文字或配图。
+ */
+export interface GuessSegment {
+  /**
+   * Kind 是段落类型："text" 文字、"image" 配图。
+   */
+  kind: string;
+  /**
+   * Parts 是文字段的片段：普通文字与 #话题 交错，话题段橙色显示。
+   */
+  parts?: GuessTextPart[];
+  /**
+   * URL 是配图的地址（img-list 的 web_url，.heic）。
+   * FallbackURL 是同一张配图的未签名原图链接（datas[0].web_uri），.heic 解不出来时兜底用。
+   * Width/Height 是原图尺寸（接口给了才填，供 App 按比例排版）。
+   */
+  url?: string;
+  fallback_url?: string;
+  width?: number;
+  height?: number;
+}
+
+/**
+ * GuessTextPart 是文字段里的一个片段。
+ */
+export interface GuessTextPart {
+  text: string;
+  /**
+   * Topic 是 #话题：橙色显示，v1 不做点开动作。
+   */
+  topic: boolean;
+}
+
+/**
+ * GuessYouLike 是详情页「猜你喜欢」区的一次取回：plan 506 格。
+ * 507 短剧直出；506 全是 557 图文贴时展开 cell/change 拿 504 帖子，
+ * 两者不同时出现（帖子只在没有短剧时展开）。推荐位每次轮换，不缓存。
+ */
+export interface GuessYouLike {
+  dramas?: GuessDrama[];
+  posts?: GuessPost[];
+}
+
+/**
  * HotBoard 是一个热榜。作品榜（短剧热搜榜、漫剧热搜榜、短剧新剧榜）填充 Items；
  * 热点话题榜填充 Topics。出现哪些榜单因调用而异。
  */
@@ -727,6 +859,49 @@ export interface RelatedVideo {
 }
 
 /**
+ * RelatedWork 是 plan 接口 show_type=547 格里的一部相关作品：
+ * SeriesID 可直接进短剧详情；TagText 是服务端原样下发的角标
+ * 文案（tag_info.text：家族季为「第N季」，跨改编为「同IP」）；
+ * Upcoming 为真表示预约壳——集数为 0（episode_cnt=0，如废土
+ * 第四季），此时副标题不写「共0集」，改写「即将上线」。
+ */
+export interface RelatedWork {
+  series_id: string;
+  title: string;
+  cover?: string;
+  episode_count: number;
+  score?: string;
+  season_index: number;
+  tag_text?: string;
+  vertical: boolean;
+  upcoming: boolean;
+  /**
+   * SeasonCount 是同 IP 该部剧的真实季数：系列剧行
+   * （Seasons，与详情页选季同一份数据）给出的季数，不是本次
+   * plan 返回里数出来的条数——plan 每次只抽一部分季回来。
+   */
+  season_count?: number;
+}
+
+/**
+ * ReviewAiItem 是 AI 剧评总结的一个维度（extra.ai_summary.items）。
+ */
+export interface ReviewAiItem {
+  dimension: string;
+  text: string;
+}
+
+/**
+ * ReviewFilterTag 是剧评页顶部的筛选标签（extra.filter_tag）：
+ * 点选后以 TagID 重新请求列表（business_param.tag_id）。
+ */
+export interface ReviewFilterTag {
+  id: string;
+  name: string;
+  count?: number;
+}
+
+/**
  * Season 是合集（多季合集）中的一项。
  */
 export interface Season {
@@ -825,6 +1000,55 @@ export interface Series extends SeriesSummary {
 export interface SeriesDetail {
   series: Series;
   episodes: Episode[];
+}
+
+/**
+ * SeriesReviewItem 是一条剧评（整部剧维度的带分评论，与分集评论面板是
+ * 两条流，见 Client.SeriesReviews）。在面板条目字段之外多带：评分
+ * （10 分制，服务端 expand.score）、评分后文案（expand.score_suffix_text，
+ * 如「观看39分钟后点评」，服务端原文）、作者身份徽章（user_tag 的
+ * user_title_info，如「出品方」，含官方给的文字/底色）与 VIP 图标。
+ */
+export interface SeriesReviewItem extends CommentPanelItem {
+  score?: number;
+  score_suffix?: string;
+  user_title?: string;
+  user_title_color?: string;
+  user_title_bg?: string;
+  vip_icon?: string;
+}
+
+/**
+ * SeriesReviewPage 是剧评流的一页。除评论条目与翻页游标外，首页还带
+ * extra 区的整页数据：AI 总结（AiSummary 为总述，AiItems 为分维度）、
+ * 筛选标签、可信分与打分人数、收藏数。翻页（带 cursor 的后续页）
+ * 时这些字段服务端未必再给，调用方应保留首页的值。
+ */
+export interface SeriesReviewPage {
+  items: SeriesReviewItem[];
+  cursor?: string;
+  has_more: boolean;
+  total?: number;
+  ai_summary?: string;
+  ai_items?: ReviewAiItem[];
+  filter_tags?: ReviewFilterTag[];
+  credibility_score?: number;
+  credibility_count?: number;
+  collectors_count?: number;
+}
+
+/**
+ * SeriesReviewSummary 是详情页剧评入口行要的摘要（旧版 book 剧评
+ * 接口）：平台原文的人点评文案（如「114人点评」）、打分人数、评论数，
+ * 以及首条剧评的评分与正文预览。整页数据走 SeriesReviews。
+ */
+export interface SeriesReviewSummary {
+  context?: string;
+  score_count?: number;
+  comment_count?: number;
+  first_score?: number;
+  first_text?: string;
+  has_first: boolean;
 }
 
 /**
@@ -1192,6 +1416,25 @@ export interface PanelCommentOptions {
  * 游标（首页为空）；Count 是每页条数（<=0 时用官方默认 10）。
  */
 export interface ReplyCommentOptions {
+  cursor?: string;
+  count?: number;
+}
+
+/**
+ * SeriesReviewOptions 是剧评流的一页请求。Cursor 是上一页给出的游标
+ * （首页为空，服务端原样回传）；Count 是每页条数（<=0 时用 10）；
+ * TagID 非空时按该筛选标签过滤（extra.filter_tag 里的 tag_id）。
+ */
+export interface SeriesReviewOptions {
+  cursor?: string;
+  count?: number;
+  tag_id?: string;
+}
+
+/**
+ * SeriesReviewReplyOptions 是剧评二级回复流的一页请求。
+ */
+export interface SeriesReviewReplyOptions {
   cursor?: string;
   count?: number;
 }

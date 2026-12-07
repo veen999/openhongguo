@@ -1073,6 +1073,42 @@ func TestSeasonsReadsSeriesRowOrFallsBackToOneSeason(t *testing.T) {
 	}
 }
 
+func TestSeasonsFallsBackToRowWhenDetailRejected(t *testing.T) {
+	// video_detail 对老身份回 110001（设备被拒的马甲）时，Seasons 不应
+	// 连季表一起作废：季表行（plan feed）不需要详情调用，直接读行。
+	var plans []url.Values
+	client, _ := testClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case protocol.PathRegister:
+			_, _ = w.Write(fixture(t, "register-response.json"))
+		case protocol.PathSeries:
+			_, _ = w.Write([]byte(`{"code":110001,"message":"未知异常"}`))
+		case protocol.PathPlan:
+			q, _ := url.ParseQuery(r.URL.RawQuery)
+			plans = append(plans, q)
+			_, _ = w.Write(fixture(t, "series-seasons.json"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	album, err := client.Seasons(context.Background(), "7100000000000101")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plans) != 1 || plans[0].Get("from") != protocol.PlanFromSeriesSeasons ||
+		plans[0].Get("book_id") != "7100000000000101" {
+		t.Fatalf("plan query = %v", plans)
+	}
+	// 标题取自行（GetSeries 失败，拿不到详情标题）：行标题去季后缀。
+	if album.SeasonCount != 3 || album.Title != "Fixture Saga" {
+		t.Fatalf("album = %+v", album)
+	}
+	if album.Seasons[2].EpisodeCount != 0 || album.Seasons[2].Index != 3 {
+		t.Fatalf("announced season = %+v", album.Seasons[2])
+	}
+}
+
 func TestSearchSendsFilters(t *testing.T) {
 	var selected []string
 	client, _ := testClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

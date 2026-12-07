@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/url"
 	"regexp"
 	"sort"
@@ -3667,4 +3668,482 @@ func ParseRelatedVideo(raw []byte) ([]model.RelatedVideo, error) {
 		})
 	}
 	return out, nil
+}
+
+// ParsePlanRelated 解析 plan 接口（detail_page_more_related）
+// 的响应：递归找 show_type=547 的那格，取其 video_data 数组
+// 原样返回（家族季与跨改编都在内，排除由调用方 RelatedWorks
+// 按角标做）。格子找不到时返回空列表而非错误——调用方据此
+// 整区不显示。2026-12-07 实测结构：废土 7 条、万妖 28 条，
+// 每条带 series_id/title/cover/episode_cnt/score/season_index/
+// tag_info.text/vertical。
+func ParsePlanRelated(raw []byte) ([]model.RelatedWork, error) {
+	var env struct {
+		Code int    `json:"code"`
+		Data any    `json:"data"`
+		Msg  string `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if env.Code != 0 {
+		return nil, fmt.Errorf("plan related: code %d", env.Code)
+	}
+	var slot map[string]any
+	var find func(v any) bool
+	find = func(v any) bool {
+		switch t := v.(type) {
+		case map[string]any:
+			if st, ok := t["show_type"].(float64); ok && st == 547 {
+				slot = t
+				return true
+			}
+			for _, child := range t {
+				if find(child) {
+					return true
+				}
+			}
+		case []any:
+			for _, child := range t {
+				if find(child) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if !find(env.Data) {
+		return []model.RelatedWork{}, nil
+	}
+	items, _ := slot["video_data"].([]any)
+	out := make([]model.RelatedWork, 0, len(items))
+	for _, it := range items {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		str := func(k string) string {
+			s, _ := m[k].(string)
+			return s
+		}
+		num := func(k string) int {
+			f, _ := m[k].(float64)
+			return int(f)
+		}
+		tag := ""
+		if ti, ok := m["tag_info"].(map[string]any); ok {
+			tag, _ = ti["text"].(string)
+		}
+		w := model.RelatedWork{
+			SeriesID:     str("series_id"),
+			Title:        str("title"),
+			Cover:        str("cover"),
+			EpisodeCount: num("episode_cnt"),
+			Score:        str("score"),
+			SeasonIndex:  num("season_index"),
+			TagText:      tag,
+			Vertical:     m["vertical"] == true,
+		}
+		if w.SeriesID == "" {
+			continue
+		}
+		w.Upcoming = w.EpisodeCount == 0
+		out = append(out, w)
+	}
+	return out, nil
+}
+
+// GuessPlan 是 ParsePlanGuess 的结果：507 短剧直出，外加第一个
+// 557 图文贴的展开坐标（506 全是 557、没有 507 时才用）。
+type GuessPlan struct {
+	Dramas []model.GuessDrama
+	// ExpandCellID / ExpandPlanID 是第一个 557 子 cell 的 cell_url
+	// 里解出的 cell_id / plan_id；没有 557 时为空。
+	ExpandCellID string
+	ExpandPlanID string
+}
+
+// ParsePlanGuess 解析 plan 接口（detail_page_more_related）响应里的
+// show_type=506「猜你喜欢」格：507 子 cell 的 video_data 是短剧直出
+// （剧名、热度文案、评分、集数、标签、.heic 封面）；557 子 cell 只有
+// Lynx 链接，取第一个的 plan_id/cell_id 供调用方展开 cell/change——
+// 9 个 557 格指向同一张剧单页（2026-12-07 废土实测，全相同），只展
+// 一次。504 子 cell 在 plan 里不带帖子内容，不处理。506 格找不到时
+// 返回空结果而非错误。
+func ParsePlanGuess(raw []byte) (GuessPlan, error) {
+	var env struct {
+		Code int    `json:"code"`
+		Data any    `json:"data"`
+		Msg  string `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return GuessPlan{}, err
+	}
+	if env.Code != 0 {
+		return GuessPlan{}, fmt.Errorf("plan guess: code %d", env.Code)
+	}
+	var slot map[string]any
+	var find func(v any) bool
+	find = func(v any) bool {
+		switch t := v.(type) {
+		case map[string]any:
+			if st, ok := t["show_type"].(float64); ok && st == 506 {
+				slot = t
+				return true
+			}
+			for _, child := range t {
+				if find(child) {
+					return true
+				}
+			}
+		case []any:
+			for _, child := range t {
+				if find(child) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if !find(env.Data) {
+		return GuessPlan{}, nil
+	}
+	out := GuessPlan{}
+	seen := map[string]bool{}
+	subs, _ := slot["cell_data"].([]any)
+	for _, s := range subs {
+		sm, ok := s.(map[string]any)
+		if !ok {
+			continue
+		}
+		st, _ := sm["show_type"].(float64)
+		switch int(st) {
+		case 507:
+			items, _ := sm["video_data"].([]any)
+			for _, it := range items {
+				m, ok := it.(map[string]any)
+				if !ok {
+					continue
+				}
+				w := guessDramaFromMap(m)
+				if w.SeriesID == "" || seen[w.SeriesID] {
+					continue
+				}
+				seen[w.SeriesID] = true
+				out.Dramas = append(out.Dramas, w)
+			}
+		case 557:
+			if out.ExpandCellID != "" {
+				continue
+			}
+			u, _ := sm["cell_url"].(string)
+			out.ExpandCellID, out.ExpandPlanID = decodeCellChangeIDs(u)
+		}
+	}
+	return out, nil
+}
+
+// guessDramaFromMap 把一个 507 video_data 条目映射成 GuessDrama。
+// score 可能是字符串也可能是数字；category_schema 是 JSON 字符串，
+// 里面是标签数组（字段名不定：tags/category/labels 任一），
+// 解析失败时按「/」切分原串。
+func guessDramaFromMap(m map[string]any) model.GuessDrama {
+	str := func(k string) string {
+		s, _ := m[k].(string)
+		return s
+	}
+	num := func(k string) int {
+		f, _ := m[k].(float64)
+		return int(f)
+	}
+	score := ""
+	switch v := m["score"].(type) {
+	case string:
+		score = v
+	case float64:
+		score = strconv.FormatFloat(v, 'f', 1, 64)
+	}
+	w := model.GuessDrama{
+		SeriesID:     str("series_id"),
+		Title:        str("title"),
+		Cover:        str("cover"),
+		RecText:      str("rec_text"),
+		Score:        score,
+		EpisodeCount: num("episode_cnt"),
+		ContentType:  num("content_type"),
+		Vertical:     m["vertical"] == true,
+	}
+	w.Tags = parseCategorySchema(str("category_schema"))
+	w.Upcoming = w.EpisodeCount == 0 || w.ContentType == 1007
+	return w
+}
+
+// parseCategorySchema 拆 category_schema：先当 JSON 解（对象里的
+// 任一字符串数组，或顶层数组），解不出就按「/」切分原串。
+func parseCategorySchema(s string) []string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	var v any
+	if err := json.Unmarshal([]byte(s), &v); err == nil {
+		switch t := v.(type) {
+		case []any:
+			return stringsOf(t)
+		case map[string]any:
+			for _, key := range []string{"tags", "category", "labels", "category_schema"} {
+				if arr, ok := t[key].([]any); ok {
+					return stringsOf(arr)
+				}
+			}
+		}
+	}
+	parts := strings.Split(s, "/")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func stringsOf(arr []any) []string {
+	out := make([]string, 0, len(arr))
+	for _, v := range arr {
+		switch t := v.(type) {
+		case string:
+			if t != "" {
+				out = append(out, t)
+			}
+		case map[string]any:
+			// category_schema 的条目是对象：{"category_id":5967,"name":"玄幻",...}，取 name。
+			for _, key := range []string{"name", "category", "label"} {
+				if s, ok := t[key].(string); ok && s != "" {
+					out = append(out, s)
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+// decodeCellChangeIDs 从 557 的 cell_url 里解出 cell/change 所需的
+// cell_id 与 plan_id：链接是三层 URL 编码的 Lynx 地址（dragon8662://
+// lynxview?...&url=sslocal://lynxview?...&surl=https://...template.js?
+// ...&plan_id=...&cell_id=...），先反复解码再按参数名取。
+func decodeCellChangeIDs(cellURL string) (cellID, planID string) {
+	dec := cellURL
+	for i := 0; i < 5; i++ {
+		u, err := url.QueryUnescape(dec)
+		if err != nil || u == dec {
+			break
+		}
+		dec = u
+	}
+	if m := cellChangeIDRe.FindStringSubmatch(dec); m != nil {
+		cellID = m[1]
+	}
+	if m := cellChangePlanRe.FindStringSubmatch(dec); m != nil {
+		planID = m[1]
+	}
+	return cellID, planID
+}
+
+var cellChangeIDRe = regexp.MustCompile(`cell_id=(\d+)`)
+var cellChangePlanRe = regexp.MustCompile(`plan_id=(\d+)`)
+
+// skeletonTokenRe 按顺序切 skeleton 的 HTML 片段：h1 标题、p 正文、
+// 自闭合的素材占位符（<cc_material_N ... />，如 img-list）、
+// 成对的素材占位符（<cc_material_N ...>...</cc_material_N>，如
+// tag_topic_mention）。自闭合分支必须在成对分支之前：否则
+// <cc_material_0 ... /> 会一路贪到后面第一个成对素材的闭合标签，
+// 把中间的 h1/p 全吞掉。
+var skeletonTokenRe = regexp.MustCompile(`(?s)<h1>(.*?)</h1>|<p>(.*?)</p>|<cc_material_(\d+)[^>]*?data-type="([^"]+)"[^>]*/>|<cc_material_(\d+)[^>]*?data-type="([^"]+)"[^>]*>(.*?)</cc_material_\d+>`)
+
+// skeletonTopicRe 切 p 正文里的 #话题 素材（成对占位符，内文即话题）。
+var skeletonTopicRe = regexp.MustCompile(`(?s)<cc_material_\d+[^>]*?data-type="tag_topic_mention"[^>]*>(.*?)</cc_material_\d+>`)
+
+// htmlTagRe 剥正文里的其余 HTML 标签（<br/> 之类）。
+var htmlTagRe = regexp.MustCompile(`<[^>]+>`)
+
+// ParseCellChangePosts 解析 cell/change（v74532，557 展开）的响应：
+// data.cell_view.cell_data[] 里 type=504 且带 post_data 的是帖子
+// （PUGC视频格没有 post_data，直接跳过）；每篇 post 的 content 是
+// 二次 JSON，只含 materials 与 skeleton 两个键。skeleton 是骨架
+// HTML：h1 是标题，p 是正文（#话题 是其中的成对素材占位符），
+// cc_material_N 是素材占位符（img-list 配图、series_card_id 成员剧、
+// tag_topic_mention 话题）。返回按 cell_data 原序的帖子；成员剧此时
+// 只有 series_card_id，标题/集数/封面由调用方批量换详情补。
+func ParseCellChangePosts(raw []byte) ([]model.GuessPost, error) {
+	var env struct {
+		Code int `json:"code"`
+		Data struct {
+			View struct {
+				CellData []struct {
+					ShowType int    `json:"show_type"`
+					PostData []struct {
+						PostID  string `json:"post_id"`
+						Content string `json:"content"`
+					} `json:"post_data"`
+				} `json:"cell_data"`
+			} `json:"cell_view"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if env.Code != 0 {
+		return nil, fmt.Errorf("cell change posts: code %d", env.Code)
+	}
+	var out []model.GuessPost
+	for _, cd := range env.Data.View.CellData {
+		if cd.ShowType != 504 || len(cd.PostData) == 0 {
+			continue
+		}
+		for _, pd := range cd.PostData {
+			post, err := parseCellChangePost(pd.PostID, pd.Content)
+			if err != nil || post.Title == "" {
+				continue
+			}
+			out = append(out, post)
+		}
+	}
+	return out, nil
+}
+
+// parseCellChangePost 解析一篇 504 帖子的 content 二次 JSON。
+func parseCellChangePost(postID, content string) (model.GuessPost, error) {
+	var c struct {
+		Materials []struct {
+			Type string         `json:"type"`
+			Data map[string]any `json:"data"`
+		} `json:"materials"`
+		Skeleton struct {
+			Data string `json:"data"`
+		} `json:"skeleton"`
+	}
+	if err := json.Unmarshal([]byte(content), &c); err != nil {
+		return model.GuessPost{}, err
+	}
+	post := model.GuessPost{PostID: postID}
+	mats := c.Materials
+	// imgURL 取 img-list 素材的图：web_url 是签名的 .heic；datas[0].web_uri
+	// 是同一张图的未签名 bytedance 原图链接，.heic 解不出来时兜底用。
+	// 宽高接口常不给（0x0），App 按默认比例排版。
+	imgURL := func(idx int) (string, string, int, int) {
+		if idx < 0 || idx >= len(mats) {
+			return "", "", 0, 0
+		}
+		d := mats[idx].Data
+		u, _ := d["web_url"].(string)
+		fb := ""
+		if datas, ok := d["datas"].([]any); ok && len(datas) > 0 {
+			if dm, ok := datas[0].(map[string]any); ok {
+				fb, _ = dm["web_uri"].(string)
+				if u == "" {
+					u, _ = dm["web_url"].(string)
+				}
+			}
+		}
+		if fb == u {
+			fb = ""
+		}
+		w, _ := d["width"].(float64)
+		h, _ := d["height"].(float64)
+		return u, fb, int(w), int(h)
+	}
+	for _, m := range skeletonTokenRe.FindAllStringSubmatch(c.Skeleton.Data, -1) {
+		switch {
+		case m[1] != "":
+			// h1：帖子标题。
+			if post.Title == "" {
+				post.Title = strings.TrimSpace(html.UnescapeString(stripTags(m[1])))
+			}
+		case m[2] != "":
+			// p：正文段，话题素材切成橙色片段。
+			if seg := textSegment(m[2]); len(seg.Parts) > 0 {
+				post.Segments = append(post.Segments, seg)
+			}
+		case m[3] != "":
+			// 自闭合素材占位符。
+			idx, _ := strconv.Atoi(m[3])
+			switch m[4] {
+			case "img-list":
+				if u, fb, w, h := imgURL(idx); u != "" {
+					post.Segments = append(post.Segments, model.GuessSegment{Kind: "image", URL: u, FallbackURL: fb, Width: w, Height: h})
+				}
+			case "series_card_id":
+				if idx >= 0 && idx < len(mats) {
+					if id, _ := mats[idx].Data["series_card_id"].(string); id != "" {
+						post.Members = append(post.Members, model.GuessMember{SeriesID: id})
+					}
+				}
+			}
+		case m[5] != "":
+			// 成对素材占位符。
+			idx, _ := strconv.Atoi(m[5])
+			switch m[6] {
+			case "tag_topic_mention":
+				// 正文外的独立话题：当一段纯话题文字。
+				if t := strings.TrimSpace(html.UnescapeString(stripTags(m[7]))); t != "" {
+					post.Segments = append(post.Segments, model.GuessSegment{
+						Kind:  "text",
+						Parts: []model.GuessTextPart{{Text: t, Topic: true}},
+					})
+				}
+			case "series_card_id":
+				if idx >= 0 && idx < len(mats) {
+					if id, _ := mats[idx].Data["series_card_id"].(string); id != "" {
+						post.Members = append(post.Members, model.GuessMember{SeriesID: id})
+					}
+				}
+			}
+		}
+	}
+	// 成员去重（同一部剧在帖子里只列一次），保持原序。
+	seen := map[string]bool{}
+	kept := post.Members[:0]
+	for _, m := range post.Members {
+		if m.SeriesID == "" || seen[m.SeriesID] {
+			continue
+		}
+		seen[m.SeriesID] = true
+		kept = append(kept, m)
+	}
+	post.Members = kept
+	// 卡片封面是帖子的第一张配图（实测每篇帖子恰好 1 张 img-list）。
+	for _, s := range post.Segments {
+		if s.Kind == "image" && s.URL != "" {
+			post.Cover = s.URL
+			post.FallbackCover = s.FallbackURL
+			break
+		}
+	}
+	return post, nil
+}
+
+// textSegment 把一段 p 正文切成文字片段：#话题 素材（成对占位符）
+// 单独成段、标 Topic，其余文字去标签后成普通段。空白片段丢弃。
+func textSegment(p string) model.GuessSegment {
+	seg := model.GuessSegment{Kind: "text"}
+	pos := 0
+	for _, m := range skeletonTopicRe.FindAllStringSubmatchIndex(p, -1) {
+		if head := strings.TrimSpace(html.UnescapeString(stripTags(p[pos:m[0]]))); head != "" {
+			seg.Parts = append(seg.Parts, model.GuessTextPart{Text: head})
+		}
+		if t := strings.TrimSpace(html.UnescapeString(stripTags(p[m[2]:m[3]]))); t != "" {
+			seg.Parts = append(seg.Parts, model.GuessTextPart{Text: t, Topic: true})
+		}
+		pos = m[1]
+	}
+	if tail := strings.TrimSpace(html.UnescapeString(stripTags(p[pos:]))); tail != "" {
+		seg.Parts = append(seg.Parts, model.GuessTextPart{Text: tail})
+	}
+	return seg
+}
+
+func stripTags(s string) string {
+	return htmlTagRe.ReplaceAllString(s, "")
 }

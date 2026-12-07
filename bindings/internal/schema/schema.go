@@ -20,10 +20,15 @@ import (
 )
 
 // QueryTypes 是 sdk 包里作为参数传入的结构体。
+// SeriesReviewOptions / SeriesReviewReplyOptions 是剧评流的请求
+// 参数（Client.kt 的 seriesReviews / seriesReviewReplies 用）：
+// 2026-12-07 补——此前 Types.kt 里这两型是手工补的，本次重生成
+// 时被工具按此表漏掉、Client.kt 编不过；进表后由工具统一生成。
 var QueryTypes = []string{
 	"DiscoverOptions", "SearchOptions", "EpisodeOptions", "DanmakuOptions", "LandingOptions",
 	"NewReleaseQuery", "ShortFilterQuery", "ShortRankQuery", "CommentOptions",
 	"PanelCommentOptions", "ReplyCommentOptions",
+	"SeriesReviewOptions", "SeriesReviewReplyOptions",
 }
 
 // Kind 是类型引用的种类。
@@ -267,7 +272,26 @@ func convert(d decl, query bool) Type {
 }
 
 func fieldKey(name string, tag *ast.BasicLit, query bool) (key string, optional, skip bool) {
-	if query || tag == nil {
+	if query {
+		// Query 参数结构体：字段带 json 标签时以标签名为键。
+		// 2026-12-07 补——此前一律用 Go 名首字母小写，
+		// SeriesReviewOptions.TagID 于是被发成 "tagID"：
+		// 分发层按标签 "tag_id" 解码不到它，剧评筛选静默
+		// 失效；Kotlin 字段名也成了 tagID，与 App 的 tagId
+		// 对不上。无标签时仍用 Go 名首字母小写。
+		if tag != nil {
+			jt := reflect.StructTag(strings.Trim(tag.Value, "`")).Get("json")
+			if jt != "" && jt != "-" {
+				if p := strings.Split(jt, ",")[0]; p != "" {
+					return p, true, false
+				}
+			}
+		}
+		r := []rune(name)
+		r[0] = unicode.ToLower(r[0])
+		return string(r), true, false
+	}
+	if tag == nil {
 		r := []rune(name)
 		r[0] = unicode.ToLower(r[0])
 		return string(r), true, false

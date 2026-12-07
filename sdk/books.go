@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
-	"time"
 	"sync"
 
 	"github.com/beilunyang/openhongguo/internal/protocol"
@@ -96,8 +96,9 @@ func (c *Client) CategoryLanding(ctx context.Context, categoryID string, opts La
 // 空 data（两台身份 × v1/v2 × 双 host × 附加参数全形态皆空，
 // book_id 是唯一正确参数名——novel_book_id 会被 PARAM_INVALID
 // 拒绝）；小说自身的详情响应也不带任何改编字段。产品路径走
-// RelatedDramas 的反查兜底，本方法保留作端点直读（端点将来
-// 放数据时优先命中）。列表为空是正常结果而非错误。
+// RelatedWorks 的 plan 接口（2026-12-07 起），本方法保留作
+// 端点直读（端点将来放数据时优先命中）。列表为空是正常结果
+// 而非错误。
 func (c *Client) RelatedVideo(ctx context.Context, bookID string) ([]model.RelatedVideo, error) {
 	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]model.RelatedVideo, error) {
 		if !validID(bookID) {
@@ -118,329 +119,437 @@ func (c *Client) RelatedVideo(ctx context.Context, bookID string) ([]model.Relat
 	})
 }
 
-// RelatedDramas 返回一部小说的改编短剧（小说页「相关短剧」区
-// 的数据）。先直读 related_video 端点；端点匿名恒空（见
-// RelatedVideo 注释），故兜底走反查：短剧详情匿名可读且带
-// related_novel_book_id（短剧→小说方向是通的），于是以小说
-// 标题搜索短剧、对候选批量取详情、只保留
-// related_novel_book_id 与本书一致的——核对是精确等值，不是
-// 标题模糊匹配。2026-12-05 修复：批量详情旧请求版式被服务端
-// 空回，RelatedDramas 一步报错、整区消失（《废土黑作坊》用户
-// 实报）；批量已换 V1 版式（见 SeriesBatchBody），且候选改为
-// 扫 3 页搜索（第一页不稳定、主要改编常在第二页）。
-// 2026-11-25 双例实证：《仙界闭关小能手》→
-// 《聚宝仙盆之杂灵根才是真BOSS》季条目命中，同页其他候选被
-// 正确滤除；《开局迎娶亡国女帝，系统激活！》→《乱世边军：
-// 儒骨人屠》命中。同一合集（多季）只留搜索序最靠前的一条。
-// 无改编时返回空列表，调用方据此整区不显示。
-func (c *Client) RelatedDramas(ctx context.Context, bookID string) ([]model.RelatedVideo, error) {
-	if direct, err := c.RelatedVideo(ctx, bookID); err == nil && len(direct) > 0 {
-		return direct, nil
+// familySeasonTag 是 plan 相关作品里家族季的角标文案（「第N季」）。
+// 服务端用它区分同一部剧的自家季与跨改编（跨改编标「同IP」）。
+var familySeasonTagRe = regexp.MustCompile(`^第[0-9一二三四五六七八九十百]+季$`)
+
+// seasonTailRe 匹配标题末尾的季/部尾缀（第X季、第X部，中阿数字皆可）。
+var seasonTailRe = regexp.MustCompile(`第[0-9一二三四五六七八九十百千]+[季部]\s*$`)
+
+// stemSepRe 匹配标题末尾的分隔符（空格、-、：等）。
+var stemSepRe = regexp.MustCompile(`[\s\-–—:：·.]+$`)
+
+// trailingNumRe 匹配标题末尾的阿拉伯数字。
+var trailingNumRe = regexp.MustCompile(`([0-9]+)$`)
+
+// dramaStem 去掉标题末尾的季标记，用于同一部剧多季去重。
+// 季标记有三种写法，都剥：(1)「第X季/部」（如第一季、-第二季，
+// 尾缀后的分隔符一并去掉，否则「…杂役-第二季」剥完剩「…杂役-」
+// 与「…杂役第一季」剥完的「…杂役」对不上）；(2) 末尾的阿拉伯
+// 数字与季号一致时（如「我成了大帝2」季号 2），该数字也是季
+// 标记；不一致时不动，避免误并不同剧。剥空时回退全标题。
+func dramaStem(title string, season int) string {
+	s := strings.TrimSpace(title)
+	s = seasonTailRe.ReplaceAllString(s, "")
+	s = stemSepRe.ReplaceAllString(s, "")
+	if season > 0 {
+		if m := trailingNumRe.FindStringSubmatch(s); m != nil && m[1] == strconv.Itoa(season) {
+			s = stemSepRe.ReplaceAllString(strings.TrimSuffix(s, m[1]), "")
+		}
 	}
-	book, err := c.GetSeries(ctx, bookID)
+	if s == "" {
+		return title
+	}
+	return s
+}
+
+// cellChangeRaw 是 cell/change v74532 的原始 GET（cell_id + plan_id
+// 来自 557 子 cell 的 cell_url），供 CellChangeRaw 与 GuessYouLike 共用。
+func (c *Client) cellChangeRaw(ctx context.Context, p *DeviceProfile, cellID, planID string) ([]byte, error) {
+	pairs := append(protocol.DeviceQueryPairs(c.identity(p)),
+		[2]string{"cell_id", cellID},
+		[2]string{"plan_id", planID},
+	)
+	ticket := c.clock().UnixMilli()
+	rawQuery, headers := sign.SignGET(pairs, ticket, p.DeviceID, protocol.VersionName, nil)
+	raw, _, err := c.doRaw(ctx, "GET", c.apiOrigin+protocol.PathCellChange+"74532/?"+rawQuery, anonymousHeaders(c, p, ticket, headers), nil)
 	if err != nil {
 		return nil, err
 	}
-	if book.Title == "" {
-		return nil, nil
-	}
-	// 候选收集分轮进行。首轮按小说标题查（全名 + 冒号前主标题，
-	// 各扫 3 页）：搜索排序带随机性且第一页只有 3~4 条、还不稳定
-	// （2026-12-05《废土黑作坊》实测：全名查询会把主要改编挤出
-	// 候选集，而主标题查询第一页就给全）。
-	//
-	// 但只按书名查有个结构性盲区（2026-12-06 用户实报
-	// 《车越粉人越狠这榜一我当定了》）：同 IP 改编的剧名可以和
-	// 书名几乎不沾边（本书实际有 6 个合集的改编，书名查询只够
-	// 着 2 个；其余如《公路求生榜一说他要走到公路尽头》与书名
-	// 只共「榜一」二字）。改编之间却共享品牌词干（都挂着
-	// 「公路求生榜一说她要走到公路尽头」一类长词干），故首轮
-	// 命中后以命中剧名为种子再扩展检索（全名 + 主标题，各扫
-	// 2 页），新命中继续作种子，最多扩展 2 轮；某轮没有新合集
-	// 就停。每轮新候选都过同一道精确等值核对，候选放宽不误伤。
-	seenID := map[string]bool{}
-	var hitOrder []string
-	hitByID := map[string]*model.Series{}
-	seenAlbum := map[string]bool{}
+	return raw, nil
+}
 
-	// collect 并行收集候选：每个检索式一个 pager（页内仍串行翻页），
-	// 检索式之间并发（上限 4——再高同一设备身份容易被平台限流）。
-	// 结果按检索式顺序合并去重，capTotal 在合并时生效。
-	// 同一组检索式跑两趟（sweeps=2）：平台搜索排序带随机性，第二趟
-	// 是另一副牌面，能捞回第一趟被挤出候选窗的合集（2026-12-07
-	// 用户真机实报：单趟只出 2 张卡且全程串行要 ~20s）。
-	//
-	// 时间预算（同日探针实测：单次搜索调用时延方差极大，慢页能到
-	// 数十秒——串行翻页会被一页拖死）：全部收集阶段共享 20s 预算，
-	// 单页调用再套 8s 超时，超时即放弃该检索式的后续页；已收集的
-	// 候选照常进核对，慢只会少捞、不会拖垮整行。核对（check）走
-	// 原始 ctx，不吃收集预算。
-	collectCtx, stopCollect := context.WithTimeout(ctx, 25*time.Second)
-	defer stopCollect()
-	collect := func(queries []string, pages, capTotal, sweeps int) []string {
-		var ids []string
-		for sweep := 0; sweep < sweeps && len(seenID) < capTotal; sweep++ {
-			perQuery := make([][]string, len(queries))
-			var wg sync.WaitGroup
-			sem := make(chan struct{}, 4)
-			for qi, q := range queries {
-				wg.Add(1)
-				go func(qi int, q string) {
-					defer wg.Done()
-					sem <- struct{}{}
-					defer func() { <-sem }()
-					pager := c.SearchPager(q, SearchOptions{})
-					var got []string
-					for pg := 0; pg < pages; pg++ {
-						pageCtx, cancelPage := context.WithTimeout(collectCtx, 8*time.Second)
-						items, more, err := pager.Next(pageCtx)
-						cancelPage()
-						if err != nil {
-							break
-						}
-						for _, it := range items {
-							if it.ID != "" {
-								got = append(got, it.ID)
-							}
-						}
-						if !more {
-							break
-						}
-					}
-					perQuery[qi] = got
-				}(qi, q)
+// CellChangeRaw 是猜你喜欢 557 展开的探针 helper：GET
+// bookmall/cell/change/v74532/?cell_id=…&plan_id=…（两个 id 来自
+// 557 子 cell 的 cell_url），返回原始响应字节。
+func (c *Client) CellChangeRaw(ctx context.Context, cellID, planID string) ([]byte, error) {
+	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]byte, error) {
+		p, err := c.ensureSearchGuest(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return c.cellChangeRaw(ctx, p, cellID, planID)
+	})
+}
+
+// GuessYouLike 返回详情页「猜你喜欢」区：同一份 plan 响应（与
+// RelatedWorks 同款请求）里的 show_type=506 格。
+// 507 短剧直出（剧名、热度文案、评分、集数、标签、.heic 封面）；
+// 506 全是 557 图文贴时展开第一个 557（cell/change）拿 504 帖子，
+// 再用 series_card_id 批量换详情补成员剧名/集数/封面/热度分。
+// 507 封面另附批量详情的 JPEG 封面作 .heic 解码失败时的兜底。
+// 推荐位每次轮换，不缓存；作者/点赞数/评论数接口里没有，不返回。
+// 展开或批量详情失败时只返回已拿到的部分（甚至空结果），不让整区
+// 报错——详情页据此整区不显示。
+func (c *Client) GuessYouLike(ctx context.Context, seriesID string) (*model.GuessYouLike, error) {
+	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.GuessYouLike, error) {
+		if !validID(seriesID) {
+			return nil, fmt.Errorf("invalid series ID %q", seriesID)
+		}
+		p, err := c.ensureSearchGuest(ctx)
+		if err != nil {
+			return nil, err
+		}
+		pairs := append(protocol.DeviceQueryPairs(c.identity(p)),
+			[2]string{"book_id", seriesID},
+			[2]string{"from", "detail_page_more_related"},
+			[2]string{"scene", "10"},
+			[2]string{"new_search_middle_page", "false"},
+			[2]string{"bookstore_tab_type", "0"},
+			[2]string{"query_history_removed", "false"},
+			[2]string{"user_is_login", "0"},
+			[2]string{"bookstore_tab", "0"},
+			[2]string{"search_middle_page_version", "0"},
+			[2]string{"pad_column_detail", "0"},
+			[2]string{"hot_word_exchange", "false"},
+			[2]string{"device_level", "3"},
+			[2]string{"limit", "0"},
+			[2]string{"offset", "0"},
+			[2]string{"is_horizontal_screen", "false"},
+			[2]string{"reader_single_col_from_ip_strategy", "false"},
+		)
+		ticket := c.clock().UnixMilli()
+		rawQuery, headers := sign.SignGET(pairs, ticket, p.DeviceID, protocol.VersionName, nil)
+		raw, _, err := c.doRaw(ctx, "GET", c.apiOrigin+"/reading/bookapi/plan/v74532/?"+rawQuery, anonymousHeaders(c, p, ticket, headers), nil)
+		if err != nil {
+			return nil, err
+		}
+		plan, err := protocol.ParsePlanGuess(raw)
+		if err != nil {
+			return nil, err
+		}
+		out := &model.GuessYouLike{Dramas: plan.Dramas}
+		if len(plan.Dramas) > 0 {
+			// .heic 兜底：批量详情取 JPEG 封面，失败不影响主结果。
+			ids := make([]string, 0, len(plan.Dramas))
+			for _, d := range plan.Dramas {
+				ids = append(ids, d.SeriesID)
 			}
-			wg.Wait()
-			for _, got := range perQuery {
-				for _, id := range got {
-					if seenID[id] || len(seenID) >= capTotal {
-						continue
+			if details, err := c.GetSeriesBatch(ctx, ids); err == nil {
+				byID := make(map[string]*model.Series, len(details))
+				for _, d := range details {
+					if d.Series != nil {
+						byID[d.Series.ID] = d.Series
 					}
-					seenID[id] = true
-					ids = append(ids, id)
+				}
+				for i := range out.Dramas {
+					if s, ok := byID[out.Dramas[i].SeriesID]; ok {
+						out.Dramas[i].FallbackCover = s.CoverURL
+					}
+				}
+			}
+			return out, nil
+		}
+		if plan.ExpandCellID == "" || plan.ExpandPlanID == "" {
+			return out, nil
+		}
+		ccRaw, err := c.cellChangeRaw(ctx, p, plan.ExpandCellID, plan.ExpandPlanID)
+		if err != nil {
+			return out, nil
+		}
+		posts, err := protocol.ParseCellChangePosts(ccRaw)
+		if err != nil || len(posts) == 0 {
+			return out, nil
+		}
+		// 成员换详情：标题/集数/封面/热度分一次取回；换不到的成员去掉。
+		ids := make([]string, 0, 16)
+		for _, post := range posts {
+			for _, m := range post.Members {
+				ids = append(ids, m.SeriesID)
+			}
+		}
+		if len(ids) > 0 {
+			if details, err := c.GetSeriesBatch(ctx, ids); err == nil {
+				byID := make(map[string]*model.Series, len(details))
+				for _, d := range details {
+					if d.Series != nil {
+						byID[d.Series.ID] = d.Series
+					}
+				}
+				for i := range posts {
+					kept := make([]model.GuessMember, 0, len(posts[i].Members))
+					for _, m := range posts[i].Members {
+						if s, ok := byID[m.SeriesID]; ok {
+							m.Title = s.Title
+							m.EpisodeCount = s.EpisodeCount
+							m.Cover = s.CoverURL
+							m.Heat = s.Heat
+							kept = append(kept, m)
+						}
+					}
+					posts[i].Members = kept
 				}
 			}
 		}
-		return ids
-	}
-	// check 把一批候选过批量详情 + 精确等值核对，返回本批新命中
-	// 的剧（按详情序）。首轮的批量错误是致命的（整区靠它），
-	// 扩展轮的错误由调用方吞掉（已有命中不受影响）。
-	check := func(ids []string) ([]*model.Series, error) {
-		if len(ids) == 0 {
-			return nil, nil
-		}
-		// 批量详情按 10 个一包并发拉（上限 3 包）：GetSeriesBatch 内部
-		// 是串行分包，候选一多核对本身就要十几秒（探针实测 34 个
-		// 候选串行 9s）。按包序合并，结果顺序与串行一致。
-		var chunks [][]string
-		for start := 0; start < len(ids); start += 10 {
-			chunks = append(chunks, ids[start:min(start+10, len(ids))])
-		}
-		perChunk := make([][]model.SeriesDetail, len(chunks))
-		chunkErrs := make([]error, len(chunks))
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, 3)
-		for ci, chunk := range chunks {
-			wg.Add(1)
-			go func(ci int, chunk []string) {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				perChunk[ci], chunkErrs[ci] = c.GetSeriesBatch(ctx, chunk)
-			}(ci, chunk)
-		}
-		wg.Wait()
-		var details []model.SeriesDetail
-		for ci := range chunks {
-			if chunkErrs[ci] != nil {
-				return nil, chunkErrs[ci]
-			}
-			details = append(details, perChunk[ci]...)
-		}
-		var hits []*model.Series
-		for _, d := range details {
-			s := d.Series
-			if s.RelatedNovelBookID != bookID {
-				continue
-			}
-			if _, dup := hitByID[s.ID]; dup {
-				continue
-			}
-			hitByID[s.ID] = s
-			hitOrder = append(hitOrder, s.ID)
-			hits = append(hits, s)
-		}
-		return hits, nil
-	}
+		out.Posts = posts
+		return out, nil
+	})
+}
 
-	ids := collect(titleQueries(book.Title), 2, 48, 2)
-	if len(ids) == 0 {
-		return nil, nil
+// PlanRelatedRaw 返回 RelatedWorks 同款 plan 请求的原始响应体，供探针
+// 检查 video_data 条目里除已映射字段外是否还带有家族标识（如合集 id、
+// 小说 id）。不是给 App 用的常驻接口。
+func (c *Client) PlanRelatedRaw(ctx context.Context, seriesID string) ([]byte, error) {
+	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]byte, error) {
+		if !validID(seriesID) {
+			return nil, fmt.Errorf("invalid series ID %q", seriesID)
+		}
+		p, err := c.ensureSearchGuest(ctx)
+		if err != nil {
+			return nil, err
+		}
+		pairs := append(protocol.DeviceQueryPairs(c.identity(p)),
+			[2]string{"book_id", seriesID},
+			[2]string{"from", "detail_page_more_related"},
+			[2]string{"scene", "10"},
+			[2]string{"new_search_middle_page", "false"},
+			[2]string{"bookstore_tab_type", "0"},
+			[2]string{"query_history_removed", "false"},
+			[2]string{"user_is_login", "0"},
+			[2]string{"bookstore_tab", "0"},
+			[2]string{"search_middle_page_version", "0"},
+			[2]string{"pad_column_detail", "0"},
+			[2]string{"hot_word_exchange", "false"},
+			[2]string{"device_level", "3"},
+			[2]string{"limit", "0"},
+			[2]string{"offset", "0"},
+			[2]string{"is_horizontal_screen", "false"},
+			[2]string{"reader_single_col_from_ip_strategy", "false"},
+		)
+		ticket := c.clock().UnixMilli()
+		rawQuery, headers := sign.SignGET(pairs, ticket, p.DeviceID, protocol.VersionName, nil)
+		raw, _, err := c.doRaw(ctx, "GET", c.apiOrigin+"/reading/bookapi/plan/v74532/?"+rawQuery, anonymousHeaders(c, p, ticket, headers), nil)
+		if err != nil {
+			return nil, err
+		}
+		return raw, nil
+	})
+}
+
+// RelatedWorks 返回一部短剧的相关作品（详情页「相关短剧」区）。
+// 官方来源就是 plan 接口一次 GET（/reading/bookapi/plan/
+// v74532/?book_id=<series_id>&from=detail_page_more_related&
+// scene=10&...&device_level=3），取其中 show_type=547 那格的
+// video_data——2026-12-07 用户转述 TGSEC-Qtzuu 实测后自家栈
+// 探针复核通过：废土黑作坊 2.2s 恰 7 条逐条对齐、万妖图录传
+// 第九季 1.4s 28 条；条数不封顶，由服务端定；当前剧本身服务
+// 端已排除。只要 series_id，不要 novel_id、不要搜索、不要
+// 反查——此前 RelatedDramas 的搜索+批量核对整条作废，已删。
+//
+// 家族季排除（用户 2026-12-07 14:31 定）：plan 同格会连自家
+// 季一起返回（如废土 S2/S3/S4），但选季行已经摆了家族季，
+// 相关短剧行再摆就是重复；故角标为「第N季」的整条丢弃，行里
+// 只留跨改编（角标「同IP」）——角标是服务端原样下发的
+// tag_info.text，无需客户端推断。预约壳（episode_cnt=0，如
+// 废土 S4）的唯一标志就是集数为 0，见 model.RelatedWork。
+// 无跨改编时返回空列表，调用方据此整区不显示。
+func (c *Client) RelatedWorks(ctx context.Context, seriesID string) ([]model.RelatedWork, error) {
+	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]model.RelatedWork, error) {
+		if !validID(seriesID) {
+			return nil, fmt.Errorf("invalid series ID %q", seriesID)
+		}
+		p, err := c.ensureSearchGuest(ctx)
+		if err != nil {
+			return nil, err
+		}
+		pairs := append(protocol.DeviceQueryPairs(c.identity(p)),
+			[2]string{"book_id", seriesID},
+			[2]string{"from", "detail_page_more_related"},
+			[2]string{"scene", "10"},
+			[2]string{"new_search_middle_page", "false"},
+			[2]string{"bookstore_tab_type", "0"},
+			[2]string{"query_history_removed", "false"},
+			[2]string{"user_is_login", "0"},
+			[2]string{"bookstore_tab", "0"},
+			[2]string{"search_middle_page_version", "0"},
+			[2]string{"pad_column_detail", "0"},
+			[2]string{"hot_word_exchange", "false"},
+			[2]string{"device_level", "3"},
+			[2]string{"limit", "0"},
+			[2]string{"offset", "0"},
+			[2]string{"is_horizontal_screen", "false"},
+			[2]string{"reader_single_col_from_ip_strategy", "false"},
+		)
+		ticket := c.clock().UnixMilli()
+		rawQuery, headers := sign.SignGET(pairs, ticket, p.DeviceID, protocol.VersionName, nil)
+		raw, _, err := c.doRaw(ctx, "GET", c.apiOrigin+"/reading/bookapi/plan/v74532/?"+rawQuery, anonymousHeaders(c, p, ticket, headers), nil)
+		if err != nil {
+			return nil, err
+		}
+		all, err := protocol.ParsePlanRelated(raw)
+		if err != nil {
+			return nil, err
+		}
+		seen := map[string]bool{}
+		out := make([]model.RelatedWork, 0, len(all))
+		for _, w := range all {
+			if w.SeriesID == "" || seen[w.SeriesID] {
+				continue
+			}
+			seen[w.SeriesID] = true
+			// 家族季（角标「第N季」）丢弃：选季行已有，不重复摆。
+			if familySeasonTagRe.MatchString(w.TagText) {
+				continue
+			}
+			out = append(out, w)
+		}
+		// 同一部剧只留一季、并标真实季数：见 groupRelatedWorks。
+		return c.groupRelatedWorks(ctx, out), nil
+	})
+}
+
+// groupRelatedWorks 把 plan 返回的跨改编条目按部剧归并，每组一张卡，
+// 季数取接口真值，不再数 plan 本次回了几条、也不再猜标题。
+//
+// 分组键是详情里的 RelatedAlbumID（各季共用的合集 id，一次
+// GetSeriesBatch 全取到）：同合集的季归一组；没有合集 id 的就是
+// 平台认定的单季作品，各自成卡。季数是 Seasons() 的系列剧行——与
+// 详情页选季同一份数据；单季作品（无合集 id 且详情说单季）直接记
+// 1，不再多问一次。代表卡取季号最小的一张，顺序保持服务端原序。
+//
+// 标题推断已证实三处全错（用户 2026-12-07 实测，探针复核）：
+//   - 灵葫芦修仙记与「灵葫芦修仙记第二季」是两个单季作品（详情
+//     multi=false、无合集 id，各 1 季），标题去尾缀并成 2 季；
+//   - 凡人仙葫计划一次只回 18 季，系列剧行实为 19 季；
+//   - 车粉人狠 1–7 季的数字嵌在标题中间、聚宝仙盆灵界/仙界/神界
+//     三篇同属一个合集（7652284790778891326，系列剧行 16 季），
+//     标题分法全拆散了（各标 1 季 / 5、4、6 季）。
+// 另：同小说改编的不同剧（如灵葫仙缘与灵葫芦修仙记，共用小说
+// 7382148713285684286）绝不能按小说 id 合并，故小说 id 不作分组键。
+// 批量详情不可用时退回标题去重（dedupeRelatedByTitle），只作保底。
+func (c *Client) groupRelatedWorks(ctx context.Context, out []model.RelatedWork) []model.RelatedWork {
+	ids := make([]string, 0, len(out))
+	for _, w := range out {
+		ids = append(ids, w.SeriesID)
 	}
-	hits, err := check(ids)
+	details, err := c.getSeriesBatchParallel(ctx, ids)
 	if err != nil {
-		return nil, err
+		return dedupeRelatedByTitle(out)
 	}
-	for _, s := range hits {
-		seenAlbum[s.RelatedAlbumID] = true
+	byID := make(map[string]model.Series, len(details))
+	for _, d := range details {
+		if d.Series != nil {
+			byID[d.Series.ID] = *d.Series
+		}
 	}
-	// 扩展轮：种子 = 上一轮新命中剧的标题（全名 + 主标题 + 词干），
-	// 每轮最多取 6 部新命中作种子；全局候选上限 120。第一扩展轮
-	// 同样跑两趟捞漏，第二轮单趟收尾。
-	for round := 0; round < 2 && len(hits) > 0; round++ {
-		var queries []string
-		seenQ := map[string]bool{}
-		for _, title := range seedTitles(hits) {
-			for _, q := range titleQueries(title) {
-				if !seenQ[q] {
-					seenQ[q] = true
-					queries = append(queries, q)
-				}
-			}
+	// 季号以详情的为准（服务端正数），plan 的季号只作后备。
+	seasonOf := func(w model.RelatedWork) int {
+		if d, ok := byID[w.SeriesID]; ok && d.SeasonIndex > 0 {
+			return d.SeasonIndex
 		}
-		sweeps := 1
-		if round == 0 {
-			sweeps = 2
-		}
-		newIDs := collect(queries, 2, 120, sweeps)
-		if len(newIDs) == 0 {
-			break
-		}
-		newHits, err := check(newIDs)
-		if err != nil || len(newHits) == 0 {
-			break
-		}
-		freshAlbum := false
-		for _, s := range newHits {
-			if !seenAlbum[s.RelatedAlbumID] {
-				seenAlbum[s.RelatedAlbumID] = true
-				freshAlbum = true
-			}
-		}
-		if !freshAlbum {
-			break
-		}
-		hits = newHits
+		return w.SeasonIndex
 	}
-	if len(hitOrder) == 0 {
-		return nil, nil
+	keyOf := func(w model.RelatedWork) string {
+		if d, ok := byID[w.SeriesID]; ok && d.RelatedAlbumID != "" {
+			return "album:" + d.RelatedAlbumID
+		}
+		return "single:" + w.SeriesID
 	}
-	// 同一合集（多季）只出一张卡：代表取季号最小的一季（搜索序
-	// 不稳定，先命中哪季全看运气——2026-12-05 实测同批候选里
-	// 第三季排在第一季前面，卡面会误挂「第三季」）。季号相同时
-	// 先到者胜；无合集的独立改编各自成卡。卡片顺序按代表在
-	// 候选详情里的出现顺序。
-	out := make([]model.RelatedVideo, 0, len(hitOrder))
-	repAt := map[string]int{}     // albumID -> out 中代表卡的下标
-	repSeason := map[string]int{} // albumID -> 已选代表的季号
-	for _, id := range hitOrder {
-		s := hitByID[id]
-		sub := s.HeatText
-		if s.EpisodeCount > 0 {
-			sub = fmt.Sprintf("共%d集", s.EpisodeCount)
-		}
-		card := model.RelatedVideo{
-			VideoVersionID: s.ID,
-			Title:          s.Title,
-			Cover:          s.CoverURL,
-			SubTitle:       sub,
-		}
-		if s.RelatedAlbumID == "" {
-			out = append(out, card)
-			continue
-		}
-		if at, ok := repAt[s.RelatedAlbumID]; ok {
-			// 已有代表：季号更小才替换（需要拿到已选代表的季号，
-			// 另存一份）。
-			if s.SeasonIndex > 0 && (repSeason[s.RelatedAlbumID] == 0 || s.SeasonIndex < repSeason[s.RelatedAlbumID]) {
-				out[at] = card
-				repSeason[s.RelatedAlbumID] = s.SeasonIndex
+	deduped := make([]model.RelatedWork, 0, len(out))
+	members := make([]int, 0, len(out))
+	pos := map[string]int{}
+	for _, w := range out {
+		key := keyOf(w)
+		if i, ok := pos[key]; ok {
+			members[i]++
+			if s := seasonOf(w); s > 0 && (seasonOf(deduped[i]) <= 0 || s < seasonOf(deduped[i])) {
+				deduped[i] = w
 			}
 			continue
 		}
-		repAt[s.RelatedAlbumID] = len(out)
-		repSeason[s.RelatedAlbumID] = s.SeasonIndex
-		out = append(out, card)
+		pos[key] = len(deduped)
+		deduped = append(deduped, w)
+		members = append(members, 1)
+	}
+	var wg sync.WaitGroup
+	for i := range deduped {
+		w := deduped[i]
+		if d, ok := byID[w.SeriesID]; ok && d.RelatedAlbumID == "" && !d.IsMultiSeason {
+			deduped[i].SeasonCount = 1
+			continue
+		}
+		wg.Add(1)
+		go func(i int, seriesID string, fallback int) {
+			defer wg.Done()
+			if al, err := c.Seasons(ctx, seriesID); err == nil && al.SeasonCount > 0 {
+				deduped[i].SeasonCount = al.SeasonCount
+				return
+			}
+			deduped[i].SeasonCount = fallback
+		}(i, w.SeriesID, members[i])
+	}
+	wg.Wait()
+	return deduped
+}
+
+// getSeriesBatchParallel 与 GetSeriesBatch 相同，但把分块请求并行发出。
+// 相关短剧行一次要查几十部剧的合集 id：串行分块 40 条约 7.6 秒，
+// 4 路并行约 3.4 秒（2026-12-07 实测）。返回顺序不保证与请求一致，
+// 调用方只按 id 查表，不依赖顺序；任一分块失败则整体失败。
+func (c *Client) getSeriesBatchParallel(ctx context.Context, ids []string) ([]model.SeriesDetail, error) {
+	if len(ids) <= seriesBatchSize {
+		return c.GetSeriesBatch(ctx, ids)
+	}
+	type res struct {
+		details []model.SeriesDetail
+		err     error
+	}
+	n := (len(ids) + seriesBatchSize - 1) / seriesBatchSize
+	ch := make(chan res, n)
+	var wg sync.WaitGroup
+	for start := 0; start < len(ids); start += seriesBatchSize {
+		end := min(start+seriesBatchSize, len(ids))
+		wg.Add(1)
+		go func(chunk []string) {
+			defer wg.Done()
+			d, err := c.GetSeriesBatch(ctx, chunk)
+			ch <- res{d, err}
+		}(ids[start:end])
+	}
+	wg.Wait()
+	close(ch)
+	var out []model.SeriesDetail
+	for r := range ch {
+		if r.err != nil {
+			return nil, r.err
+		}
+		out = append(out, r.details...)
 	}
 	return out, nil
 }
 
-// seedTitles 从一轮新命中里挑扩展检索的种子标题：每个合集只取
-// 季号最小的一部的标题（同合集各季标题只差季号，重复搜无益），
-// 无合集的各自入选；最多 6 个种子，控制扩展轮的请求量。
-func seedTitles(hits []*model.Series) []string {
-	best := map[string]*model.Series{}
-	var order []string
-	for _, s := range hits {
-		key := s.RelatedAlbumID
-		if key == "" {
-			key = "single:" + s.ID
-		}
-		cur, ok := best[key]
-		if !ok {
-			best[key] = s
-			order = append(order, key)
+// dedupeRelatedByTitle 是 groupRelatedWorks 的降级路径：批量详情不可
+// 用时才按标题去季尾缀归并。标题推断已知三处错位（见上），只作保底。
+func dedupeRelatedByTitle(out []model.RelatedWork) []model.RelatedWork {
+	counts := map[string]int{}
+	for _, w := range out {
+		counts[dramaStem(w.Title, w.SeasonIndex)]++
+	}
+	deduped := make([]model.RelatedWork, 0, len(out))
+	pos := map[string]int{}
+	for _, w := range out {
+		stem := dramaStem(w.Title, w.SeasonIndex)
+		if i, ok := pos[stem]; ok {
+			cur := deduped[i]
+			if w.SeasonIndex > 0 && (cur.SeasonIndex <= 0 || w.SeasonIndex < cur.SeasonIndex) {
+				w.SeasonCount = counts[stem]
+				deduped[i] = w
+			}
 			continue
 		}
-		if s.SeasonIndex > 0 && (cur.SeasonIndex == 0 || s.SeasonIndex < cur.SeasonIndex) {
-			best[key] = s
-		}
+		pos[stem] = len(deduped)
+		w.SeasonCount = counts[stem]
+		deduped = append(deduped, w)
 	}
-	titles := make([]string, 0, len(order))
-	for _, key := range order {
-		titles = append(titles, best[key].Title)
-		if len(titles) >= 6 {
-			break
-		}
-	}
-	return titles
-}
-
-// titleQueries 给一个标题派生检索式：全名 + 冒号前主标题
-// （主标题查询的排序与全名不同，主要改编常被全名查询挤出、
-// 被主标题捞回——2026-12-05《废土黑作坊》实测）+ 词干（剥掉
-// 「第X季/弹/部」「合集」与括号尾缀：同 IP 各季的剧名常只差
-// 季尾缀，词干查询能把兄弟季一把捞回——2026-12-07 补）。
-func titleQueries(title string) []string {
-	queries := []string{title}
-	seen := map[string]bool{title: true}
-	add := func(q string) {
-		if q != "" && !seen[q] {
-			seen[q] = true
-			queries = append(queries, q)
-		}
-	}
-	if i := strings.IndexAny(title, "：:"); i > 0 {
-		add(strings.TrimSpace(title[:i]))
-	}
-	add(titleStem(title))
-	return queries
-}
-
-var seasonTailRe = regexp.MustCompile(`第[0-9一二三四五六七八九十百]+[季弹部]$`)
-
-// titleStem 剥掉标题尾部的季号/合集/括号尾缀，得到同 IP 共享的
-// 品牌词干。词干短于 4 个字时不用（太泛会灌爆候选集）。
-func titleStem(title string) string {
-	s := strings.TrimSpace(title)
-	for {
-		prev := s
-		if strings.HasSuffix(s, "）") || strings.HasSuffix(s, ")") {
-			if i := strings.LastIndexAny(s, "（("); i > 0 {
-				s = strings.TrimSpace(s[:i])
-			}
-		}
-		s = strings.TrimSuffix(s, "合集")
-		if loc := seasonTailRe.FindStringIndex(s); loc != nil && loc[0] > 0 {
-			s = strings.TrimSpace(s[:loc[0]])
-		}
-		if s == prev {
-			break
-		}
-	}
-	if len([]rune(s)) < 4 {
-		return ""
-	}
-	return s
+	return deduped
 }

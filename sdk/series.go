@@ -283,6 +283,27 @@ func (c *Client) Seasons(ctx context.Context, seriesID string) (*model.Album, er
 	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.Album, error) {
 		series, err := c.GetSeries(ctx, seriesID)
 		if err != nil {
+			// 详情调用失败（video_detail 对老身份回 110001 是已知常态，
+			// 见 protocol.Classify；手机上 2026-12-04/05 实报成片出现）：
+			// 季表行（plan feed，详情/搜索等其它接口对同一身份照常返回 0）
+			// 不需要详情调用，直接读行。行里自带季标题/集数/预告文案，
+			// 够扫描与选季用；拿不到专辑 ID 与详情状态时留空，不冒充。
+			// 否则一次详情拒绝就让整条季表作废——预告扫描几十次调用下来，
+			// 只要详情端一抖，书架「即将上线」就被连根拔掉（2026-12-07 实报）。
+			if seasons, rerr := c.seriesSeasons(ctx, seriesID); rerr == nil && len(seasons) > 0 {
+				sortSeasons(seasons)
+				title := ""
+				for _, s := range seasons {
+					if s.SeriesID == seriesID {
+						title = seasonBaseTitle(s.Title)
+						break
+					}
+				}
+				if title == "" {
+					title = seasonBaseTitle(seasons[0].Title)
+				}
+				return &model.Album{Title: title, SeasonCount: len(seasons), Seasons: seasons}, nil
+			}
 			return nil, err
 		}
 		if seasons, err := c.seriesSeasons(ctx, series.ID); err == nil && len(seasons) > 0 {

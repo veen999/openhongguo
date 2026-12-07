@@ -651,6 +651,250 @@ class FilterRow {
       };
 }
 
+/// GuessDrama 是 506 里 507 子 cell 的一部短剧。
+class GuessDrama {
+  final String seriesId;
+  final String title;
+  /// Cover 是 507 下发的 .heic 封面（带签名的 fqnovelpic 链接，有过期时间）。
+  final String cover;
+  /// RecText 是服务端原样下发的热度文案，如「7368万热度」，直接展示。
+  final String recText;
+  final String score;
+  /// EpisodeCount 是集数；0 表示待上线（与 content_type=1007 同义）。
+  final int episodeCount;
+  /// Tags 是 category_schema 拆出的标签，App 取前 3 个展示。
+  final List<String> tags;
+  /// ContentType 是 507 的内容类型：1 真人剧、1004 漫剧、1007 待上线。
+  final int contentType;
+  /// Vertical 是竖屏剧：封面高比 3:4；横屏剧封面宽比 4:3。
+  final bool vertical;
+  /// Upcoming 是待上线（集数为 0 或 content_type=1007）。
+  final bool upcoming;
+  /// FallbackCover 是批量详情取到的 JPEG 封面：.heic 在真机上解不出来时兜底用。
+  final String fallbackCover;
+
+  const GuessDrama({
+    this.seriesId = '',
+    this.title = '',
+    this.cover = '',
+    this.recText = '',
+    this.score = '',
+    this.episodeCount = 0,
+    this.tags = const [],
+    this.contentType = 0,
+    this.vertical = false,
+    this.upcoming = false,
+    this.fallbackCover = '',
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory GuessDrama.fromJson(Map<String, dynamic> j) => GuessDrama(
+        seriesId: _asString(j['series_id']),
+        title: _asString(j['title']),
+        cover: _asString(j['cover']),
+        recText: _asString(j['rec_text']),
+        score: _asString(j['score']),
+        episodeCount: _asInt(j['episode_count']),
+        tags: _asList(j['tags'], (e) => _asString(e)),
+        contentType: _asInt(j['content_type']),
+        vertical: _asBool(j['vertical']),
+        upcoming: _asBool(j['upcoming']),
+        fallbackCover: _asString(j['fallback_cover']),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'series_id': seriesId,
+        'title': title,
+        'cover': cover,
+        'rec_text': recText,
+        'score': score,
+        'episode_count': episodeCount,
+        'tags': tags,
+        'content_type': contentType,
+        'vertical': vertical,
+        'upcoming': upcoming,
+        'fallback_cover': fallbackCover,
+      };
+}
+
+/// GuessMember 是帖子里的一部剧。
+class GuessMember {
+  final String seriesId;
+  final String title;
+  /// EpisodeCount 是集数。
+  final int episodeCount;
+  /// Cover 是批量详情取到的封面（JPEG）。
+  final String cover;
+  /// Heat 是详情里的原始热度分（批量详情给了才填）。
+  final int heat;
+
+  const GuessMember({
+    this.seriesId = '',
+    this.title = '',
+    this.episodeCount = 0,
+    this.cover = '',
+    this.heat = 0,
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory GuessMember.fromJson(Map<String, dynamic> j) => GuessMember(
+        seriesId: _asString(j['series_id']),
+        title: _asString(j['title']),
+        episodeCount: _asInt(j['episode_count']),
+        cover: _asString(j['cover']),
+        heat: _asInt(j['heat']),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'series_id': seriesId,
+        'title': title,
+        'episode_count': episodeCount,
+        'cover': cover,
+        'heat': heat,
+      };
+}
+
+/// GuessPost 是 cell/change 展开后的一篇 504 帖子（剧单广场）：
+/// 标题、正文（按 skeleton 顺序）、配图、帖子里的剧。作者、点赞数、
+/// 评论数接口里没有，不造假、不展示。
+class GuessPost {
+  final String postId;
+  final String title;
+  /// Cover 是帖子的第一张 img-list 配图（.heic），剧单卡的封面就用它。
+  final String cover;
+  /// FallbackCover 是同一张配图的未签名 bytedance 原图链接（datas[0].web_uri）：
+  /// .heic 在真机上解不出来时兜底用，空表示没有。
+  final String fallbackCover;
+  /// Segments 是正文段落，按 skeleton 里的出现顺序：文字段与配图交错。
+  final List<GuessSegment> segments;
+  /// Members 是帖子里的剧（series_card_id 批量换详情后），按帖子里的出现顺序。
+  final List<GuessMember> members;
+
+  const GuessPost({
+    this.postId = '',
+    this.title = '',
+    this.cover = '',
+    this.fallbackCover = '',
+    this.segments = const [],
+    this.members = const [],
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory GuessPost.fromJson(Map<String, dynamic> j) => GuessPost(
+        postId: _asString(j['post_id']),
+        title: _asString(j['title']),
+        cover: _asString(j['cover']),
+        fallbackCover: _asString(j['fallback_cover']),
+        segments: _asList(j['segments'], (e) => GuessSegment.fromJson(_asMap(e))),
+        members: _asList(j['members'], (e) => GuessMember.fromJson(_asMap(e))),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'post_id': postId,
+        'title': title,
+        'cover': cover,
+        'fallback_cover': fallbackCover,
+        'segments': segments.map((e) => e.toJson()).toList(),
+        'members': members.map((e) => e.toJson()).toList(),
+      };
+}
+
+/// GuessSegment 是帖子正文的一段：文字或配图。
+class GuessSegment {
+  /// Kind 是段落类型："text" 文字、"image" 配图。
+  final String kind;
+  /// Parts 是文字段的片段：普通文字与 #话题 交错，话题段橙色显示。
+  final List<GuessTextPart> parts;
+  /// URL 是配图的地址（img-list 的 web_url，.heic）。
+  /// FallbackURL 是同一张配图的未签名原图链接（datas[0].web_uri），.heic 解不出来时兜底用。
+  /// Width/Height 是原图尺寸（接口给了才填，供 App 按比例排版）。
+  final String url;
+  final String fallbackUrl;
+  final int width;
+  final int height;
+
+  const GuessSegment({
+    this.kind = '',
+    this.parts = const [],
+    this.url = '',
+    this.fallbackUrl = '',
+    this.width = 0,
+    this.height = 0,
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory GuessSegment.fromJson(Map<String, dynamic> j) => GuessSegment(
+        kind: _asString(j['kind']),
+        parts: _asList(j['parts'], (e) => GuessTextPart.fromJson(_asMap(e))),
+        url: _asString(j['url']),
+        fallbackUrl: _asString(j['fallback_url']),
+        width: _asInt(j['width']),
+        height: _asInt(j['height']),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'kind': kind,
+        'parts': parts.map((e) => e.toJson()).toList(),
+        'url': url,
+        'fallback_url': fallbackUrl,
+        'width': width,
+        'height': height,
+      };
+}
+
+/// GuessTextPart 是文字段里的一个片段。
+class GuessTextPart {
+  final String text;
+  /// Topic 是 #话题：橙色显示，v1 不做点开动作。
+  final bool topic;
+
+  const GuessTextPart({
+    this.text = '',
+    this.topic = false,
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory GuessTextPart.fromJson(Map<String, dynamic> j) => GuessTextPart(
+        text: _asString(j['text']),
+        topic: _asBool(j['topic']),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'text': text,
+        'topic': topic,
+      };
+}
+
+/// GuessYouLike 是详情页「猜你喜欢」区的一次取回：plan 506 格。
+/// 507 短剧直出；506 全是 557 图文贴时展开 cell/change 拿 504 帖子，
+/// 两者不同时出现（帖子只在没有短剧时展开）。推荐位每次轮换，不缓存。
+class GuessYouLike {
+  final List<GuessDrama> dramas;
+  final List<GuessPost> posts;
+
+  const GuessYouLike({
+    this.dramas = const [],
+    this.posts = const [],
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory GuessYouLike.fromJson(Map<String, dynamic> j) => GuessYouLike(
+        dramas: _asList(j['dramas'], (e) => GuessDrama.fromJson(_asMap(e))),
+        posts: _asList(j['posts'], (e) => GuessPost.fromJson(_asMap(e))),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'dramas': dramas.map((e) => e.toJson()).toList(),
+        'posts': posts.map((e) => e.toJson()).toList(),
+      };
+}
+
 /// HotBoard 是一个热榜。作品榜（短剧热搜榜、漫剧热搜榜、短剧新剧榜）填充 Items；
 /// 热点话题榜填充 Topics。出现哪些榜单因调用而异。
 class HotBoard {
@@ -1589,6 +1833,119 @@ class RelatedVideo {
       };
 }
 
+/// RelatedWork 是 plan 接口 show_type=547 格里的一部相关作品：
+/// SeriesID 可直接进短剧详情；TagText 是服务端原样下发的角标
+/// 文案（tag_info.text：家族季为「第N季」，跨改编为「同IP」）；
+/// Upcoming 为真表示预约壳——集数为 0（episode_cnt=0，如废土
+/// 第四季），此时副标题不写「共0集」，改写「即将上线」。
+class RelatedWork {
+  final String seriesId;
+  final String title;
+  final String cover;
+  final int episodeCount;
+  final String score;
+  final int seasonIndex;
+  final String tagText;
+  final bool vertical;
+  final bool upcoming;
+  /// SeasonCount 是同 IP 该部剧的真实季数：系列剧行
+  /// （Seasons，与详情页选季同一份数据）给出的季数，不是本次
+  /// plan 返回里数出来的条数——plan 每次只抽一部分季回来。
+  final int seasonCount;
+
+  const RelatedWork({
+    this.seriesId = '',
+    this.title = '',
+    this.cover = '',
+    this.episodeCount = 0,
+    this.score = '',
+    this.seasonIndex = 0,
+    this.tagText = '',
+    this.vertical = false,
+    this.upcoming = false,
+    this.seasonCount = 0,
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory RelatedWork.fromJson(Map<String, dynamic> j) => RelatedWork(
+        seriesId: _asString(j['series_id']),
+        title: _asString(j['title']),
+        cover: _asString(j['cover']),
+        episodeCount: _asInt(j['episode_count']),
+        score: _asString(j['score']),
+        seasonIndex: _asInt(j['season_index']),
+        tagText: _asString(j['tag_text']),
+        vertical: _asBool(j['vertical']),
+        upcoming: _asBool(j['upcoming']),
+        seasonCount: _asInt(j['season_count']),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'series_id': seriesId,
+        'title': title,
+        'cover': cover,
+        'episode_count': episodeCount,
+        'score': score,
+        'season_index': seasonIndex,
+        'tag_text': tagText,
+        'vertical': vertical,
+        'upcoming': upcoming,
+        'season_count': seasonCount,
+      };
+}
+
+/// ReviewAiItem 是 AI 剧评总结的一个维度（extra.ai_summary.items）。
+class ReviewAiItem {
+  final String dimension;
+  final String text;
+
+  const ReviewAiItem({
+    this.dimension = '',
+    this.text = '',
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory ReviewAiItem.fromJson(Map<String, dynamic> j) => ReviewAiItem(
+        dimension: _asString(j['dimension']),
+        text: _asString(j['text']),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'dimension': dimension,
+        'text': text,
+      };
+}
+
+/// ReviewFilterTag 是剧评页顶部的筛选标签（extra.filter_tag）：
+/// 点选后以 TagID 重新请求列表（business_param.tag_id）。
+class ReviewFilterTag {
+  final String id;
+  final String name;
+  final int count;
+
+  const ReviewFilterTag({
+    this.id = '',
+    this.name = '',
+    this.count = 0,
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory ReviewFilterTag.fromJson(Map<String, dynamic> j) => ReviewFilterTag(
+        id: _asString(j['id']),
+        name: _asString(j['name']),
+        count: _asInt(j['count']),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'count': count,
+      };
+}
+
 /// Season 是合集（多季合集）中的一项。
 class Season {
   final String seriesId;
@@ -1840,6 +2197,184 @@ class SeriesDetail {
   Map<String, dynamic> toJson() => {
         if (series != null) 'series': series!.toJson(),
         'episodes': episodes.map((e) => e.toJson()).toList(),
+      };
+}
+
+/// SeriesReviewItem 是一条剧评（整部剧维度的带分评论，与分集评论面板是
+/// 两条流，见 Client.SeriesReviews）。在面板条目字段之外多带：评分
+/// （10 分制，服务端 expand.score）、评分后文案（expand.score_suffix_text，
+/// 如「观看39分钟后点评」，服务端原文）、作者身份徽章（user_tag 的
+/// user_title_info，如「出品方」，含官方给的文字/底色）与 VIP 图标。
+class SeriesReviewItem {
+  final String id;
+  final String text;
+  final String userId;
+  final String nickname;
+  final String avatar;
+  final int diggCount;
+  final int replyCount;
+  final int createTimestamp;
+  final int offsetMs;
+  final double score;
+  final String scoreSuffix;
+  final String userTitle;
+  final String userTitleColor;
+  final String userTitleBg;
+  final String vipIcon;
+
+  const SeriesReviewItem({
+    this.id = '',
+    this.text = '',
+    this.userId = '',
+    this.nickname = '',
+    this.avatar = '',
+    this.diggCount = 0,
+    this.replyCount = 0,
+    this.createTimestamp = 0,
+    this.offsetMs = 0,
+    this.score = 0.0,
+    this.scoreSuffix = '',
+    this.userTitle = '',
+    this.userTitleColor = '',
+    this.userTitleBg = '',
+    this.vipIcon = '',
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory SeriesReviewItem.fromJson(Map<String, dynamic> j) => SeriesReviewItem(
+        id: _asString(j['id']),
+        text: _asString(j['text']),
+        userId: _asString(j['user_id']),
+        nickname: _asString(j['nickname']),
+        avatar: _asString(j['avatar']),
+        diggCount: _asInt(j['digg_count']),
+        replyCount: _asInt(j['reply_count']),
+        createTimestamp: _asInt(j['create_timestamp']),
+        offsetMs: _asInt(j['offset_ms']),
+        score: _asDouble(j['score']),
+        scoreSuffix: _asString(j['score_suffix']),
+        userTitle: _asString(j['user_title']),
+        userTitleColor: _asString(j['user_title_color']),
+        userTitleBg: _asString(j['user_title_bg']),
+        vipIcon: _asString(j['vip_icon']),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'text': text,
+        'user_id': userId,
+        'nickname': nickname,
+        'avatar': avatar,
+        'digg_count': diggCount,
+        'reply_count': replyCount,
+        'create_timestamp': createTimestamp,
+        'offset_ms': offsetMs,
+        'score': score,
+        'score_suffix': scoreSuffix,
+        'user_title': userTitle,
+        'user_title_color': userTitleColor,
+        'user_title_bg': userTitleBg,
+        'vip_icon': vipIcon,
+      };
+}
+
+/// SeriesReviewPage 是剧评流的一页。除评论条目与翻页游标外，首页还带
+/// extra 区的整页数据：AI 总结（AiSummary 为总述，AiItems 为分维度）、
+/// 筛选标签、可信分与打分人数、收藏数。翻页（带 cursor 的后续页）
+/// 时这些字段服务端未必再给，调用方应保留首页的值。
+class SeriesReviewPage {
+  final List<SeriesReviewItem> items;
+  final String cursor;
+  final bool hasMore;
+  final int total;
+  final String aiSummary;
+  final List<ReviewAiItem> aiItems;
+  final List<ReviewFilterTag> filterTags;
+  final double credibilityScore;
+  final int credibilityCount;
+  final int collectorsCount;
+
+  const SeriesReviewPage({
+    this.items = const [],
+    this.cursor = '',
+    this.hasMore = false,
+    this.total = 0,
+    this.aiSummary = '',
+    this.aiItems = const [],
+    this.filterTags = const [],
+    this.credibilityScore = 0.0,
+    this.credibilityCount = 0,
+    this.collectorsCount = 0,
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory SeriesReviewPage.fromJson(Map<String, dynamic> j) => SeriesReviewPage(
+        items: _asList(j['items'], (e) => SeriesReviewItem.fromJson(_asMap(e))),
+        cursor: _asString(j['cursor']),
+        hasMore: _asBool(j['has_more']),
+        total: _asInt(j['total']),
+        aiSummary: _asString(j['ai_summary']),
+        aiItems: _asList(j['ai_items'], (e) => ReviewAiItem.fromJson(_asMap(e))),
+        filterTags: _asList(j['filter_tags'], (e) => ReviewFilterTag.fromJson(_asMap(e))),
+        credibilityScore: _asDouble(j['credibility_score']),
+        credibilityCount: _asInt(j['credibility_count']),
+        collectorsCount: _asInt(j['collectors_count']),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'items': items.map((e) => e.toJson()).toList(),
+        'cursor': cursor,
+        'has_more': hasMore,
+        'total': total,
+        'ai_summary': aiSummary,
+        'ai_items': aiItems.map((e) => e.toJson()).toList(),
+        'filter_tags': filterTags.map((e) => e.toJson()).toList(),
+        'credibility_score': credibilityScore,
+        'credibility_count': credibilityCount,
+        'collectors_count': collectorsCount,
+      };
+}
+
+/// SeriesReviewSummary 是详情页剧评入口行要的摘要（旧版 book 剧评
+/// 接口）：平台原文的人点评文案（如「114人点评」）、打分人数、评论数，
+/// 以及首条剧评的评分与正文预览。整页数据走 SeriesReviews。
+class SeriesReviewSummary {
+  final String context;
+  final int scoreCount;
+  final int commentCount;
+  final double firstScore;
+  final String firstText;
+  final bool hasFirst;
+
+  const SeriesReviewSummary({
+    this.context = '',
+    this.scoreCount = 0,
+    this.commentCount = 0,
+    this.firstScore = 0.0,
+    this.firstText = '',
+    this.hasFirst = false,
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory SeriesReviewSummary.fromJson(Map<String, dynamic> j) => SeriesReviewSummary(
+        context: _asString(j['context']),
+        scoreCount: _asInt(j['score_count']),
+        commentCount: _asInt(j['comment_count']),
+        firstScore: _asDouble(j['first_score']),
+        firstText: _asString(j['first_text']),
+        hasFirst: _asBool(j['has_first']),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'context': context,
+        'score_count': scoreCount,
+        'comment_count': commentCount,
+        'first_score': firstScore,
+        'first_text': firstText,
+        'has_first': hasFirst,
       };
 }
 
@@ -2528,6 +3063,42 @@ class ReplyCommentOptions {
 
   ReplyCommentOptions copyWith({String? cursor, int? count}) =>
       ReplyCommentOptions(cursor: cursor ?? this.cursor, count: count ?? this.count);
+
+  Map<String, dynamic> toJson() => {
+        if (cursor != null) 'cursor': cursor!,
+        if (count != null) 'count': count!,
+      };
+}
+
+/// SeriesReviewOptions 是剧评流的一页请求。Cursor 是上一页给出的游标
+/// （首页为空，服务端原样回传）；Count 是每页条数（<=0 时用 10）；
+/// TagID 非空时按该筛选标签过滤（extra.filter_tag 里的 tag_id）。
+class SeriesReviewOptions {
+  final String? cursor;
+  final int? count;
+  final String? tagId;
+
+  const SeriesReviewOptions({this.cursor, this.count, this.tagId});
+
+  SeriesReviewOptions copyWith({String? cursor, int? count, String? tagId}) =>
+      SeriesReviewOptions(cursor: cursor ?? this.cursor, count: count ?? this.count, tagId: tagId ?? this.tagId);
+
+  Map<String, dynamic> toJson() => {
+        if (cursor != null) 'cursor': cursor!,
+        if (count != null) 'count': count!,
+        if (tagId != null) 'tag_id': tagId!,
+      };
+}
+
+/// SeriesReviewReplyOptions 是剧评二级回复流的一页请求。
+class SeriesReviewReplyOptions {
+  final String? cursor;
+  final int? count;
+
+  const SeriesReviewReplyOptions({this.cursor, this.count});
+
+  SeriesReviewReplyOptions copyWith({String? cursor, int? count}) =>
+      SeriesReviewReplyOptions(cursor: cursor ?? this.cursor, count: count ?? this.count);
 
   Map<String, dynamic> toJson() => {
         if (cursor != null) 'cursor': cursor!,

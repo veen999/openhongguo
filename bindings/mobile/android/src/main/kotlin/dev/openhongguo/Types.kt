@@ -255,136 +255,6 @@ data class CommentPanelPage(
 }
 
 /**
- * SeriesReviewItem 是一条剧评（整部剧维度的带分评论，见
- * Client.seriesReviews）。在面板条目字段之外多带评分（10 分制）、
- * 评分后文案（如「观看39分钟后点评」）、身份徽章（出品方，含官方
- * 给的文字/底色）与 VIP 图标。
- */
-data class SeriesReviewItem(
-    val id: String = "",
-    val text: String = "",
-    val userId: String = "",
-    val nickname: String = "",
-    val avatar: String = "",
-    val diggCount: Long = 0L,
-    val replyCount: Long = 0L,
-    val createTimestamp: Long = 0L,
-    val offsetMs: Long = 0L,
-    val score: Double = 0.0,
-    val scoreSuffix: String = "",
-    val userTitle: String = "",
-    val userTitleColor: String = "",
-    val userTitleBg: String = "",
-    val vipIcon: String = "",
-) {
-    companion object {
-        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
-        fun fromJson(o: JSONObject): SeriesReviewItem = SeriesReviewItem(
-            id = o.opt("id").asString(),
-            text = o.opt("text").asString(),
-            userId = o.opt("user_id").asString(),
-            nickname = o.opt("nickname").asString(),
-            avatar = o.opt("avatar").asString(),
-            diggCount = o.opt("digg_count").asLong(),
-            replyCount = o.opt("reply_count").asLong(),
-            createTimestamp = o.opt("create_timestamp").asLong(),
-            offsetMs = o.opt("offset_ms").asLong(),
-            score = o.opt("score").asDouble(),
-            scoreSuffix = o.opt("score_suffix").asString(),
-            userTitle = o.opt("user_title").asString(),
-            userTitleColor = o.opt("user_title_color").asString(),
-            userTitleBg = o.opt("user_title_bg").asString(),
-            vipIcon = o.opt("vip_icon").asString(),
-        )
-    }
-}
-
-/** ReviewFilterTag 是剧评页顶部的筛选标签。 */
-data class ReviewFilterTag(
-    val id: String = "",
-    val name: String = "",
-    val count: Long = 0L,
-) {
-    companion object {
-        fun fromJson(o: JSONObject): ReviewFilterTag = ReviewFilterTag(
-            id = o.opt("id").asString(),
-            name = o.opt("name").asString(),
-            count = o.opt("count").asLong(),
-        )
-    }
-}
-
-/** ReviewAiItem 是 AI 剧评总结的一个维度。 */
-data class ReviewAiItem(
-    val dimension: String = "",
-    val text: String = "",
-) {
-    companion object {
-        fun fromJson(o: JSONObject): ReviewAiItem = ReviewAiItem(
-            dimension = o.opt("dimension").asString(),
-            text = o.opt("text").asString(),
-        )
-    }
-}
-
-/**
- * SeriesReviewPage 是剧评流的一页。首页还带 AI 总结、筛选标签、
- * 可信分与收藏数（extra 区）；翻页时这些字段可能不再下发。
- */
-data class SeriesReviewPage(
-    val items: List<SeriesReviewItem> = emptyList(),
-    val cursor: String = "",
-    val hasMore: Boolean = false,
-    val total: Int = 0,
-    val aiSummary: String = "",
-    val aiItems: List<ReviewAiItem> = emptyList(),
-    val filterTags: List<ReviewFilterTag> = emptyList(),
-    val credibilityScore: Double = 0.0,
-    val credibilityCount: Long = 0L,
-    val collectorsCount: Long = 0L,
-) {
-    companion object {
-        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
-        fun fromJson(o: JSONObject): SeriesReviewPage = SeriesReviewPage(
-            items = o.opt("items").asList { SeriesReviewItem.fromJson(it.asObject()) },
-            cursor = o.opt("cursor").asString(),
-            hasMore = o.opt("has_more").asBoolean(),
-            total = o.opt("total").asInt(),
-            aiSummary = o.opt("ai_summary").asString(),
-            aiItems = o.opt("ai_items").asList { ReviewAiItem.fromJson(it.asObject()) },
-            filterTags = o.opt("filter_tags").asList { ReviewFilterTag.fromJson(it.asObject()) },
-            credibilityScore = o.opt("credibility_score").asDouble(),
-            credibilityCount = o.opt("credibility_count").asLong(),
-            collectorsCount = o.opt("collectors_count").asLong(),
-        )
-    }
-}
-
-/**
- * SeriesReviewSummary 是详情页剧评入口行的摘要：平台原文的人点评
- * 文案（如「114人点评」）、打分人数、评论数与首条剧评的评分/正文。
- */
-data class SeriesReviewSummary(
-    val context: String = "",
-    val scoreCount: Long = 0L,
-    val commentCount: Long = 0L,
-    val firstScore: Double = 0.0,
-    val firstText: String = "",
-    val hasFirst: Boolean = false,
-) {
-    companion object {
-        fun fromJson(o: JSONObject): SeriesReviewSummary = SeriesReviewSummary(
-            context = o.opt("context").asString(),
-            scoreCount = o.opt("score_count").asLong(),
-            commentCount = o.opt("comment_count").asLong(),
-            firstScore = o.opt("first_score").asDouble(),
-            firstText = o.opt("first_text").asString(),
-            hasFirst = o.opt("has_first").asBoolean(),
-        )
-    }
-}
-
-/**
  * ContentKey 是受保护播放模型的 CENC（cenc-aes-ctr）内容密钥，
  * 由 sdk.ContentKey 还原。
  */
@@ -704,6 +574,220 @@ data class FilterRow(
             key = o.opt("key").asString(),
             name = o.opt("name").asString(),
             options = o.opt("options").asList { FilterOption.fromJson(it.asObject()) },
+        )
+    }
+}
+
+/** GuessDrama 是 506 里 507 子 cell 的一部短剧。 */
+data class GuessDrama(
+    val seriesId: String = "",
+    val title: String = "",
+    /** Cover 是 507 下发的 .heic 封面（带签名的 fqnovelpic 链接，有过期时间）。 */
+    val cover: String = "",
+    /** RecText 是服务端原样下发的热度文案，如「7368万热度」，直接展示。 */
+    val recText: String = "",
+    val score: String = "",
+    /** EpisodeCount 是集数；0 表示待上线（与 content_type=1007 同义）。 */
+    val episodeCount: Int = 0,
+    /** Tags 是 category_schema 拆出的标签，App 取前 3 个展示。 */
+    val tags: List<String> = emptyList(),
+    /** ContentType 是 507 的内容类型：1 真人剧、1004 漫剧、1007 待上线。 */
+    val contentType: Int = 0,
+    /** Vertical 是竖屏剧：封面高比 3:4；横屏剧封面宽比 4:3。 */
+    val vertical: Boolean = false,
+    /** Upcoming 是待上线（集数为 0 或 content_type=1007）。 */
+    val upcoming: Boolean = false,
+    /** FallbackCover 是批量详情取到的 JPEG 封面：.heic 在真机上解不出来时兜底用。 */
+    val fallbackCover: String = "",
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("series_id", seriesId)
+        put("title", title)
+        put("cover", cover)
+        put("rec_text", recText)
+        put("score", score)
+        put("episode_count", episodeCount)
+        put("tags", JSONArray(tags))
+        put("content_type", contentType)
+        put("vertical", vertical)
+        put("upcoming", upcoming)
+        put("fallback_cover", fallbackCover)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): GuessDrama = GuessDrama(
+            seriesId = o.opt("series_id").asString(),
+            title = o.opt("title").asString(),
+            cover = o.opt("cover").asString(),
+            recText = o.opt("rec_text").asString(),
+            score = o.opt("score").asString(),
+            episodeCount = o.opt("episode_count").asInt(),
+            tags = o.opt("tags").asList { it.asString() },
+            contentType = o.opt("content_type").asInt(),
+            vertical = o.opt("vertical").asBoolean(),
+            upcoming = o.opt("upcoming").asBoolean(),
+            fallbackCover = o.opt("fallback_cover").asString(),
+        )
+    }
+}
+
+/** GuessMember 是帖子里的一部剧。 */
+data class GuessMember(
+    val seriesId: String = "",
+    val title: String = "",
+    /** EpisodeCount 是集数。 */
+    val episodeCount: Int = 0,
+    /** Cover 是批量详情取到的封面（JPEG）。 */
+    val cover: String = "",
+    /** Heat 是详情里的原始热度分（批量详情给了才填）。 */
+    val heat: Long = 0L,
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("series_id", seriesId)
+        put("title", title)
+        put("episode_count", episodeCount)
+        put("cover", cover)
+        put("heat", heat)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): GuessMember = GuessMember(
+            seriesId = o.opt("series_id").asString(),
+            title = o.opt("title").asString(),
+            episodeCount = o.opt("episode_count").asInt(),
+            cover = o.opt("cover").asString(),
+            heat = o.opt("heat").asLong(),
+        )
+    }
+}
+
+/**
+ * GuessPost 是 cell/change 展开后的一篇 504 帖子（剧单广场）：
+ * 标题、正文（按 skeleton 顺序）、配图、帖子里的剧。作者、点赞数、
+ * 评论数接口里没有，不造假、不展示。
+ */
+data class GuessPost(
+    val postId: String = "",
+    val title: String = "",
+    /** Cover 是帖子的第一张 img-list 配图（.heic），剧单卡的封面就用它。 */
+    val cover: String = "",
+    /**
+     * FallbackCover 是同一张配图的未签名 bytedance 原图链接（datas[0].web_uri）：
+     * .heic 在真机上解不出来时兜底用，空表示没有。
+     */
+    val fallbackCover: String = "",
+    /** Segments 是正文段落，按 skeleton 里的出现顺序：文字段与配图交错。 */
+    val segments: List<GuessSegment> = emptyList(),
+    /** Members 是帖子里的剧（series_card_id 批量换详情后），按帖子里的出现顺序。 */
+    val members: List<GuessMember> = emptyList(),
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("post_id", postId)
+        put("title", title)
+        put("cover", cover)
+        put("fallback_cover", fallbackCover)
+        put("segments", JSONArray(segments.map { it.toJson() }))
+        put("members", JSONArray(members.map { it.toJson() }))
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): GuessPost = GuessPost(
+            postId = o.opt("post_id").asString(),
+            title = o.opt("title").asString(),
+            cover = o.opt("cover").asString(),
+            fallbackCover = o.opt("fallback_cover").asString(),
+            segments = o.opt("segments").asList { GuessSegment.fromJson(it.asObject()) },
+            members = o.opt("members").asList { GuessMember.fromJson(it.asObject()) },
+        )
+    }
+}
+
+/** GuessSegment 是帖子正文的一段：文字或配图。 */
+data class GuessSegment(
+    /** Kind 是段落类型："text" 文字、"image" 配图。 */
+    val kind: String = "",
+    /** Parts 是文字段的片段：普通文字与 #话题 交错，话题段橙色显示。 */
+    val parts: List<GuessTextPart> = emptyList(),
+    /**
+     * URL 是配图的地址（img-list 的 web_url，.heic）。
+     * FallbackURL 是同一张配图的未签名原图链接（datas[0].web_uri），.heic 解不出来时兜底用。
+     * Width/Height 是原图尺寸（接口给了才填，供 App 按比例排版）。
+     */
+    val url: String = "",
+    val fallbackUrl: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("kind", kind)
+        put("parts", JSONArray(parts.map { it.toJson() }))
+        put("url", url)
+        put("fallback_url", fallbackUrl)
+        put("width", width)
+        put("height", height)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): GuessSegment = GuessSegment(
+            kind = o.opt("kind").asString(),
+            parts = o.opt("parts").asList { GuessTextPart.fromJson(it.asObject()) },
+            url = o.opt("url").asString(),
+            fallbackUrl = o.opt("fallback_url").asString(),
+            width = o.opt("width").asInt(),
+            height = o.opt("height").asInt(),
+        )
+    }
+}
+
+/** GuessTextPart 是文字段里的一个片段。 */
+data class GuessTextPart(
+    val text: String = "",
+    /** Topic 是 #话题：橙色显示，v1 不做点开动作。 */
+    val topic: Boolean = false,
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("text", text)
+        put("topic", topic)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): GuessTextPart = GuessTextPart(
+            text = o.opt("text").asString(),
+            topic = o.opt("topic").asBoolean(),
+        )
+    }
+}
+
+/**
+ * GuessYouLike 是详情页「猜你喜欢」区的一次取回：plan 506 格。
+ * 507 短剧直出；506 全是 557 图文贴时展开 cell/change 拿 504 帖子，
+ * 两者不同时出现（帖子只在没有短剧时展开）。推荐位每次轮换，不缓存。
+ */
+data class GuessYouLike(
+    val dramas: List<GuessDrama> = emptyList(),
+    val posts: List<GuessPost> = emptyList(),
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("dramas", JSONArray(dramas.map { it.toJson() }))
+        put("posts", JSONArray(posts.map { it.toJson() }))
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): GuessYouLike = GuessYouLike(
+            dramas = o.opt("dramas").asList { GuessDrama.fromJson(it.asObject()) },
+            posts = o.opt("posts").asList { GuessPost.fromJson(it.asObject()) },
         )
     }
 }
@@ -1497,6 +1581,107 @@ data class RelatedVideo(
     }
 }
 
+/**
+ * RelatedWork 是 plan 接口 show_type=547 格里的一部相关作品：
+ * SeriesID 可直接进短剧详情；TagText 是服务端原样下发的角标
+ * 文案（tag_info.text：家族季为「第N季」，跨改编为「同IP」）；
+ * Upcoming 为真表示预约壳——集数为 0（episode_cnt=0，如废土
+ * 第四季），此时副标题不写「共0集」，改写「即将上线」。
+ */
+data class RelatedWork(
+    val seriesId: String = "",
+    val title: String = "",
+    val cover: String = "",
+    val episodeCount: Int = 0,
+    val score: String = "",
+    val seasonIndex: Int = 0,
+    val tagText: String = "",
+    val vertical: Boolean = false,
+    val upcoming: Boolean = false,
+    /**
+     * SeasonCount 是同 IP 该部剧的真实季数：系列剧行
+     * （Seasons，与详情页选季同一份数据）给出的季数，不是本次
+     * plan 返回里数出来的条数——plan 每次只抽一部分季回来。
+     */
+    val seasonCount: Int = 0,
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("series_id", seriesId)
+        put("title", title)
+        put("cover", cover)
+        put("episode_count", episodeCount)
+        put("score", score)
+        put("season_index", seasonIndex)
+        put("tag_text", tagText)
+        put("vertical", vertical)
+        put("upcoming", upcoming)
+        put("season_count", seasonCount)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): RelatedWork = RelatedWork(
+            seriesId = o.opt("series_id").asString(),
+            title = o.opt("title").asString(),
+            cover = o.opt("cover").asString(),
+            episodeCount = o.opt("episode_count").asInt(),
+            score = o.opt("score").asString(),
+            seasonIndex = o.opt("season_index").asInt(),
+            tagText = o.opt("tag_text").asString(),
+            vertical = o.opt("vertical").asBoolean(),
+            upcoming = o.opt("upcoming").asBoolean(),
+            seasonCount = o.opt("season_count").asInt(),
+        )
+    }
+}
+
+/** ReviewAiItem 是 AI 剧评总结的一个维度（extra.ai_summary.items）。 */
+data class ReviewAiItem(
+    val dimension: String = "",
+    val text: String = "",
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("dimension", dimension)
+        put("text", text)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): ReviewAiItem = ReviewAiItem(
+            dimension = o.opt("dimension").asString(),
+            text = o.opt("text").asString(),
+        )
+    }
+}
+
+/**
+ * ReviewFilterTag 是剧评页顶部的筛选标签（extra.filter_tag）：
+ * 点选后以 TagID 重新请求列表（business_param.tag_id）。
+ */
+data class ReviewFilterTag(
+    val id: String = "",
+    val name: String = "",
+    val count: Long = 0L,
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("count", count)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): ReviewFilterTag = ReviewFilterTag(
+            id = o.opt("id").asString(),
+            name = o.opt("name").asString(),
+            count = o.opt("count").asLong(),
+        )
+    }
+}
+
 /** Season 是合集（多季合集）中的一项。 */
 data class Season(
     val seriesId: String = "",
@@ -1712,6 +1897,156 @@ data class SeriesDetail(
         fun fromJson(o: JSONObject): SeriesDetail = SeriesDetail(
             series = (o.opt("series") as? JSONObject)?.let(Series::fromJson),
             episodes = o.opt("episodes").asList { Episode.fromJson(it.asObject()) },
+        )
+    }
+}
+
+/**
+ * SeriesReviewItem 是一条剧评（整部剧维度的带分评论，与分集评论面板是
+ * 两条流，见 Client.SeriesReviews）。在面板条目字段之外多带：评分
+ * （10 分制，服务端 expand.score）、评分后文案（expand.score_suffix_text，
+ * 如「观看39分钟后点评」，服务端原文）、作者身份徽章（user_tag 的
+ * user_title_info，如「出品方」，含官方给的文字/底色）与 VIP 图标。
+ */
+data class SeriesReviewItem(
+    val id: String = "",
+    val text: String = "",
+    val userId: String = "",
+    val nickname: String = "",
+    val avatar: String = "",
+    val diggCount: Long = 0L,
+    val replyCount: Long = 0L,
+    val createTimestamp: Long = 0L,
+    val offsetMs: Long = 0L,
+    val score: Double = 0.0,
+    val scoreSuffix: String = "",
+    val userTitle: String = "",
+    val userTitleColor: String = "",
+    val userTitleBg: String = "",
+    val vipIcon: String = "",
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("text", text)
+        put("user_id", userId)
+        put("nickname", nickname)
+        put("avatar", avatar)
+        put("digg_count", diggCount)
+        put("reply_count", replyCount)
+        put("create_timestamp", createTimestamp)
+        put("offset_ms", offsetMs)
+        put("score", score)
+        put("score_suffix", scoreSuffix)
+        put("user_title", userTitle)
+        put("user_title_color", userTitleColor)
+        put("user_title_bg", userTitleBg)
+        put("vip_icon", vipIcon)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): SeriesReviewItem = SeriesReviewItem(
+            id = o.opt("id").asString(),
+            text = o.opt("text").asString(),
+            userId = o.opt("user_id").asString(),
+            nickname = o.opt("nickname").asString(),
+            avatar = o.opt("avatar").asString(),
+            diggCount = o.opt("digg_count").asLong(),
+            replyCount = o.opt("reply_count").asLong(),
+            createTimestamp = o.opt("create_timestamp").asLong(),
+            offsetMs = o.opt("offset_ms").asLong(),
+            score = o.opt("score").asDouble(),
+            scoreSuffix = o.opt("score_suffix").asString(),
+            userTitle = o.opt("user_title").asString(),
+            userTitleColor = o.opt("user_title_color").asString(),
+            userTitleBg = o.opt("user_title_bg").asString(),
+            vipIcon = o.opt("vip_icon").asString(),
+        )
+    }
+}
+
+/**
+ * SeriesReviewPage 是剧评流的一页。除评论条目与翻页游标外，首页还带
+ * extra 区的整页数据：AI 总结（AiSummary 为总述，AiItems 为分维度）、
+ * 筛选标签、可信分与打分人数、收藏数。翻页（带 cursor 的后续页）
+ * 时这些字段服务端未必再给，调用方应保留首页的值。
+ */
+data class SeriesReviewPage(
+    val items: List<SeriesReviewItem> = emptyList(),
+    val cursor: String = "",
+    val hasMore: Boolean = false,
+    val total: Int = 0,
+    val aiSummary: String = "",
+    val aiItems: List<ReviewAiItem> = emptyList(),
+    val filterTags: List<ReviewFilterTag> = emptyList(),
+    val credibilityScore: Double = 0.0,
+    val credibilityCount: Long = 0L,
+    val collectorsCount: Long = 0L,
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("items", JSONArray(items.map { it.toJson() }))
+        put("cursor", cursor)
+        put("has_more", hasMore)
+        put("total", total)
+        put("ai_summary", aiSummary)
+        put("ai_items", JSONArray(aiItems.map { it.toJson() }))
+        put("filter_tags", JSONArray(filterTags.map { it.toJson() }))
+        put("credibility_score", credibilityScore)
+        put("credibility_count", credibilityCount)
+        put("collectors_count", collectorsCount)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): SeriesReviewPage = SeriesReviewPage(
+            items = o.opt("items").asList { SeriesReviewItem.fromJson(it.asObject()) },
+            cursor = o.opt("cursor").asString(),
+            hasMore = o.opt("has_more").asBoolean(),
+            total = o.opt("total").asInt(),
+            aiSummary = o.opt("ai_summary").asString(),
+            aiItems = o.opt("ai_items").asList { ReviewAiItem.fromJson(it.asObject()) },
+            filterTags = o.opt("filter_tags").asList { ReviewFilterTag.fromJson(it.asObject()) },
+            credibilityScore = o.opt("credibility_score").asDouble(),
+            credibilityCount = o.opt("credibility_count").asLong(),
+            collectorsCount = o.opt("collectors_count").asLong(),
+        )
+    }
+}
+
+/**
+ * SeriesReviewSummary 是详情页剧评入口行要的摘要（旧版 book 剧评
+ * 接口）：平台原文的人点评文案（如「114人点评」）、打分人数、评论数，
+ * 以及首条剧评的评分与正文预览。整页数据走 SeriesReviews。
+ */
+data class SeriesReviewSummary(
+    val context: String = "",
+    val scoreCount: Long = 0L,
+    val commentCount: Long = 0L,
+    val firstScore: Double = 0.0,
+    val firstText: String = "",
+    val hasFirst: Boolean = false,
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("context", context)
+        put("score_count", scoreCount)
+        put("comment_count", commentCount)
+        put("first_score", firstScore)
+        put("first_text", firstText)
+        put("has_first", hasFirst)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): SeriesReviewSummary = SeriesReviewSummary(
+            context = o.opt("context").asString(),
+            scoreCount = o.opt("score_count").asLong(),
+            commentCount = o.opt("comment_count").asLong(),
+            firstScore = o.opt("first_score").asDouble(),
+            firstText = o.opt("first_text").asString(),
+            hasFirst = o.opt("has_first").asBoolean(),
         )
     }
 }
@@ -2320,8 +2655,8 @@ data class ReplyCommentOptions(
 
 /**
  * SeriesReviewOptions 是剧评流的一页请求。Cursor 是上一页给出的游标
- * （首页为空）；Count 是每页条数（<=0 时用 10）；TagID 非空时按该
- * 筛选标签过滤。
+ * （首页为空，服务端原样回传）；Count 是每页条数（<=0 时用 10）；
+ * TagID 非空时按该筛选标签过滤（extra.filter_tag 里的 tag_id）。
  */
 data class SeriesReviewOptions(
     val cursor: String? = null,
@@ -2335,9 +2670,7 @@ data class SeriesReviewOptions(
     }
 }
 
-/**
- * SeriesReviewReplyOptions 是剧评二级回复流的一页请求。
- */
+/** SeriesReviewReplyOptions 是剧评二级回复流的一页请求。 */
 data class SeriesReviewReplyOptions(
     val cursor: String? = null,
     val count: Int? = null,

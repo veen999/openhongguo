@@ -629,6 +629,244 @@ public struct FilterRow: Codable, Hashable, Sendable {
     }
 }
 
+/// GuessDrama 是 506 里 507 子 cell 的一部短剧。
+public struct GuessDrama: Codable, Hashable, Sendable {
+    public var seriesId: String
+    public var title: String
+    /// Cover 是 507 下发的 .heic 封面（带签名的 fqnovelpic 链接，有过期时间）。
+    public var cover: String
+    /// RecText 是服务端原样下发的热度文案，如「7368万热度」，直接展示。
+    public var recText: String
+    public var score: String
+    /// EpisodeCount 是集数；0 表示待上线（与 content_type=1007 同义）。
+    public var episodeCount: Int
+    /// Tags 是 category_schema 拆出的标签，App 取前 3 个展示。
+    public var tags: [String]
+    /// ContentType 是 507 的内容类型：1 真人剧、1004 漫剧、1007 待上线。
+    public var contentType: Int
+    /// Vertical 是竖屏剧：封面高比 3:4；横屏剧封面宽比 4:3。
+    public var vertical: Bool
+    /// Upcoming 是待上线（集数为 0 或 content_type=1007）。
+    public var upcoming: Bool
+    /// FallbackCover 是批量详情取到的 JPEG 封面：.heic 在真机上解不出来时兜底用。
+    public var fallbackCover: String
+
+    public init(seriesId: String = "", title: String = "", cover: String = "", recText: String = "", score: String = "", episodeCount: Int = 0, tags: [String] = [], contentType: Int = 0, vertical: Bool = false, upcoming: Bool = false, fallbackCover: String = "") {
+        self.seriesId = seriesId
+        self.title = title
+        self.cover = cover
+        self.recText = recText
+        self.score = score
+        self.episodeCount = episodeCount
+        self.tags = tags
+        self.contentType = contentType
+        self.vertical = vertical
+        self.upcoming = upcoming
+        self.fallbackCover = fallbackCover
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case seriesId = "series_id"
+        case title
+        case cover
+        case recText = "rec_text"
+        case score
+        case episodeCount = "episode_count"
+        case tags
+        case contentType = "content_type"
+        case vertical
+        case upcoming
+        case fallbackCover = "fallback_cover"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.seriesId = try c.decodeIfPresent(String.self, forKey: .seriesId) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.cover = try c.decodeIfPresent(String.self, forKey: .cover) ?? ""
+        self.recText = try c.decodeIfPresent(String.self, forKey: .recText) ?? ""
+        self.score = try c.decodeIfPresent(String.self, forKey: .score) ?? ""
+        self.episodeCount = try c.decodeIfPresent(Int.self, forKey: .episodeCount) ?? 0
+        self.tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        self.contentType = try c.decodeIfPresent(Int.self, forKey: .contentType) ?? 0
+        self.vertical = try c.decodeIfPresent(Bool.self, forKey: .vertical) ?? false
+        self.upcoming = try c.decodeIfPresent(Bool.self, forKey: .upcoming) ?? false
+        self.fallbackCover = try c.decodeIfPresent(String.self, forKey: .fallbackCover) ?? ""
+    }
+}
+
+/// GuessMember 是帖子里的一部剧。
+public struct GuessMember: Codable, Hashable, Sendable {
+    public var seriesId: String
+    public var title: String
+    /// EpisodeCount 是集数。
+    public var episodeCount: Int
+    /// Cover 是批量详情取到的封面（JPEG）。
+    public var cover: String
+    /// Heat 是详情里的原始热度分（批量详情给了才填）。
+    public var heat: Int
+
+    public init(seriesId: String = "", title: String = "", episodeCount: Int = 0, cover: String = "", heat: Int = 0) {
+        self.seriesId = seriesId
+        self.title = title
+        self.episodeCount = episodeCount
+        self.cover = cover
+        self.heat = heat
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case seriesId = "series_id"
+        case title
+        case episodeCount = "episode_count"
+        case cover
+        case heat
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.seriesId = try c.decodeIfPresent(String.self, forKey: .seriesId) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.episodeCount = try c.decodeIfPresent(Int.self, forKey: .episodeCount) ?? 0
+        self.cover = try c.decodeIfPresent(String.self, forKey: .cover) ?? ""
+        self.heat = try c.decodeIfPresent(Int.self, forKey: .heat) ?? 0
+    }
+}
+
+/// GuessPost 是 cell/change 展开后的一篇 504 帖子（剧单广场）：
+/// 标题、正文（按 skeleton 顺序）、配图、帖子里的剧。作者、点赞数、
+/// 评论数接口里没有，不造假、不展示。
+public struct GuessPost: Codable, Hashable, Sendable {
+    public var postId: String
+    public var title: String
+    /// Cover 是帖子的第一张 img-list 配图（.heic），剧单卡的封面就用它。
+    public var cover: String
+    /// FallbackCover 是同一张配图的未签名 bytedance 原图链接（datas[0].web_uri）：
+    /// .heic 在真机上解不出来时兜底用，空表示没有。
+    public var fallbackCover: String
+    /// Segments 是正文段落，按 skeleton 里的出现顺序：文字段与配图交错。
+    public var segments: [GuessSegment]
+    /// Members 是帖子里的剧（series_card_id 批量换详情后），按帖子里的出现顺序。
+    public var members: [GuessMember]
+
+    public init(postId: String = "", title: String = "", cover: String = "", fallbackCover: String = "", segments: [GuessSegment] = [], members: [GuessMember] = []) {
+        self.postId = postId
+        self.title = title
+        self.cover = cover
+        self.fallbackCover = fallbackCover
+        self.segments = segments
+        self.members = members
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case postId = "post_id"
+        case title
+        case cover
+        case fallbackCover = "fallback_cover"
+        case segments
+        case members
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.postId = try c.decodeIfPresent(String.self, forKey: .postId) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.cover = try c.decodeIfPresent(String.self, forKey: .cover) ?? ""
+        self.fallbackCover = try c.decodeIfPresent(String.self, forKey: .fallbackCover) ?? ""
+        self.segments = try c.decodeIfPresent([GuessSegment].self, forKey: .segments) ?? []
+        self.members = try c.decodeIfPresent([GuessMember].self, forKey: .members) ?? []
+    }
+}
+
+/// GuessSegment 是帖子正文的一段：文字或配图。
+public struct GuessSegment: Codable, Hashable, Sendable {
+    /// Kind 是段落类型："text" 文字、"image" 配图。
+    public var kind: String
+    /// Parts 是文字段的片段：普通文字与 #话题 交错，话题段橙色显示。
+    public var parts: [GuessTextPart]
+    /// URL 是配图的地址（img-list 的 web_url，.heic）。
+    /// FallbackURL 是同一张配图的未签名原图链接（datas[0].web_uri），.heic 解不出来时兜底用。
+    /// Width/Height 是原图尺寸（接口给了才填，供 App 按比例排版）。
+    public var url: String
+    public var fallbackUrl: String
+    public var width: Int
+    public var height: Int
+
+    public init(kind: String = "", parts: [GuessTextPart] = [], url: String = "", fallbackUrl: String = "", width: Int = 0, height: Int = 0) {
+        self.kind = kind
+        self.parts = parts
+        self.url = url
+        self.fallbackUrl = fallbackUrl
+        self.width = width
+        self.height = height
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case parts
+        case url
+        case fallbackUrl = "fallback_url"
+        case width
+        case height
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        self.parts = try c.decodeIfPresent([GuessTextPart].self, forKey: .parts) ?? []
+        self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        self.fallbackUrl = try c.decodeIfPresent(String.self, forKey: .fallbackUrl) ?? ""
+        self.width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 0
+        self.height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
+    }
+}
+
+/// GuessTextPart 是文字段里的一个片段。
+public struct GuessTextPart: Codable, Hashable, Sendable {
+    public var text: String
+    /// Topic 是 #话题：橙色显示，v1 不做点开动作。
+    public var topic: Bool
+
+    public init(text: String = "", topic: Bool = false) {
+        self.text = text
+        self.topic = topic
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case text
+        case topic
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.topic = try c.decodeIfPresent(Bool.self, forKey: .topic) ?? false
+    }
+}
+
+/// GuessYouLike 是详情页「猜你喜欢」区的一次取回：plan 506 格。
+/// 507 短剧直出；506 全是 557 图文贴时展开 cell/change 拿 504 帖子，
+/// 两者不同时出现（帖子只在没有短剧时展开）。推荐位每次轮换，不缓存。
+public struct GuessYouLike: Codable, Hashable, Sendable {
+    public var dramas: [GuessDrama]
+    public var posts: [GuessPost]
+
+    public init(dramas: [GuessDrama] = [], posts: [GuessPost] = []) {
+        self.dramas = dramas
+        self.posts = posts
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case dramas
+        case posts
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.dramas = try c.decodeIfPresent([GuessDrama].self, forKey: .dramas) ?? []
+        self.posts = try c.decodeIfPresent([GuessPost].self, forKey: .posts) ?? []
+    }
+}
+
 /// HotBoard 是一个热榜。作品榜（短剧热搜榜、漫剧热搜榜、短剧新剧榜）填充 Items；
 /// 热点话题榜填充 Topics。出现哪些榜单因调用而异。
 public struct HotBoard: Codable, Hashable, Sendable {
@@ -1514,6 +1752,116 @@ public struct RelatedVideo: Codable, Hashable, Sendable {
     }
 }
 
+/// RelatedWork 是 plan 接口 show_type=547 格里的一部相关作品：
+/// SeriesID 可直接进短剧详情；TagText 是服务端原样下发的角标
+/// 文案（tag_info.text：家族季为「第N季」，跨改编为「同IP」）；
+/// Upcoming 为真表示预约壳——集数为 0（episode_cnt=0，如废土
+/// 第四季），此时副标题不写「共0集」，改写「即将上线」。
+public struct RelatedWork: Codable, Hashable, Sendable {
+    public var seriesId: String
+    public var title: String
+    public var cover: String
+    public var episodeCount: Int
+    public var score: String
+    public var seasonIndex: Int
+    public var tagText: String
+    public var vertical: Bool
+    public var upcoming: Bool
+    /// SeasonCount 是同 IP 该部剧的真实季数：系列剧行
+    /// （Seasons，与详情页选季同一份数据）给出的季数，不是本次
+    /// plan 返回里数出来的条数——plan 每次只抽一部分季回来。
+    public var seasonCount: Int
+
+    public init(seriesId: String = "", title: String = "", cover: String = "", episodeCount: Int = 0, score: String = "", seasonIndex: Int = 0, tagText: String = "", vertical: Bool = false, upcoming: Bool = false, seasonCount: Int = 0) {
+        self.seriesId = seriesId
+        self.title = title
+        self.cover = cover
+        self.episodeCount = episodeCount
+        self.score = score
+        self.seasonIndex = seasonIndex
+        self.tagText = tagText
+        self.vertical = vertical
+        self.upcoming = upcoming
+        self.seasonCount = seasonCount
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case seriesId = "series_id"
+        case title
+        case cover
+        case episodeCount = "episode_count"
+        case score
+        case seasonIndex = "season_index"
+        case tagText = "tag_text"
+        case vertical
+        case upcoming
+        case seasonCount = "season_count"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.seriesId = try c.decodeIfPresent(String.self, forKey: .seriesId) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.cover = try c.decodeIfPresent(String.self, forKey: .cover) ?? ""
+        self.episodeCount = try c.decodeIfPresent(Int.self, forKey: .episodeCount) ?? 0
+        self.score = try c.decodeIfPresent(String.self, forKey: .score) ?? ""
+        self.seasonIndex = try c.decodeIfPresent(Int.self, forKey: .seasonIndex) ?? 0
+        self.tagText = try c.decodeIfPresent(String.self, forKey: .tagText) ?? ""
+        self.vertical = try c.decodeIfPresent(Bool.self, forKey: .vertical) ?? false
+        self.upcoming = try c.decodeIfPresent(Bool.self, forKey: .upcoming) ?? false
+        self.seasonCount = try c.decodeIfPresent(Int.self, forKey: .seasonCount) ?? 0
+    }
+}
+
+/// ReviewAiItem 是 AI 剧评总结的一个维度（extra.ai_summary.items）。
+public struct ReviewAiItem: Codable, Hashable, Sendable {
+    public var dimension: String
+    public var text: String
+
+    public init(dimension: String = "", text: String = "") {
+        self.dimension = dimension
+        self.text = text
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case dimension
+        case text
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.dimension = try c.decodeIfPresent(String.self, forKey: .dimension) ?? ""
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+    }
+}
+
+/// ReviewFilterTag 是剧评页顶部的筛选标签（extra.filter_tag）：
+/// 点选后以 TagID 重新请求列表（business_param.tag_id）。
+public struct ReviewFilterTag: Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var count: Int
+
+    public init(id: String = "", name: String = "", count: Int = 0) {
+        self.id = id
+        self.name = name
+        self.count = count
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case count
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.count = try c.decodeIfPresent(Int.self, forKey: .count) ?? 0
+    }
+}
+
 /// Season 是合集（多季合集）中的一项。
 public struct Season: Codable, Hashable, Sendable {
     public var seriesId: String
@@ -1762,6 +2110,181 @@ public struct SeriesDetail: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.series = try c.decodeIfPresent(Series.self, forKey: .series)
         self.episodes = try c.decodeIfPresent([Episode].self, forKey: .episodes) ?? []
+    }
+}
+
+/// SeriesReviewItem 是一条剧评（整部剧维度的带分评论，与分集评论面板是
+/// 两条流，见 Client.SeriesReviews）。在面板条目字段之外多带：评分
+/// （10 分制，服务端 expand.score）、评分后文案（expand.score_suffix_text，
+/// 如「观看39分钟后点评」，服务端原文）、作者身份徽章（user_tag 的
+/// user_title_info，如「出品方」，含官方给的文字/底色）与 VIP 图标。
+public struct SeriesReviewItem: Codable, Hashable, Sendable {
+    public var id: String
+    public var text: String
+    public var userId: String
+    public var nickname: String
+    public var avatar: String
+    public var diggCount: Int
+    public var replyCount: Int
+    public var createTimestamp: Int
+    public var offsetMs: Int
+    public var score: Double
+    public var scoreSuffix: String
+    public var userTitle: String
+    public var userTitleColor: String
+    public var userTitleBg: String
+    public var vipIcon: String
+
+    public init(id: String = "", text: String = "", userId: String = "", nickname: String = "", avatar: String = "", diggCount: Int = 0, replyCount: Int = 0, createTimestamp: Int = 0, offsetMs: Int = 0, score: Double = 0, scoreSuffix: String = "", userTitle: String = "", userTitleColor: String = "", userTitleBg: String = "", vipIcon: String = "") {
+        self.id = id
+        self.text = text
+        self.userId = userId
+        self.nickname = nickname
+        self.avatar = avatar
+        self.diggCount = diggCount
+        self.replyCount = replyCount
+        self.createTimestamp = createTimestamp
+        self.offsetMs = offsetMs
+        self.score = score
+        self.scoreSuffix = scoreSuffix
+        self.userTitle = userTitle
+        self.userTitleColor = userTitleColor
+        self.userTitleBg = userTitleBg
+        self.vipIcon = vipIcon
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case text
+        case userId = "user_id"
+        case nickname
+        case avatar
+        case diggCount = "digg_count"
+        case replyCount = "reply_count"
+        case createTimestamp = "create_timestamp"
+        case offsetMs = "offset_ms"
+        case score
+        case scoreSuffix = "score_suffix"
+        case userTitle = "user_title"
+        case userTitleColor = "user_title_color"
+        case userTitleBg = "user_title_bg"
+        case vipIcon = "vip_icon"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
+        self.nickname = try c.decodeIfPresent(String.self, forKey: .nickname) ?? ""
+        self.avatar = try c.decodeIfPresent(String.self, forKey: .avatar) ?? ""
+        self.diggCount = try c.decodeIfPresent(Int.self, forKey: .diggCount) ?? 0
+        self.replyCount = try c.decodeIfPresent(Int.self, forKey: .replyCount) ?? 0
+        self.createTimestamp = try c.decodeIfPresent(Int.self, forKey: .createTimestamp) ?? 0
+        self.offsetMs = try c.decodeIfPresent(Int.self, forKey: .offsetMs) ?? 0
+        self.score = try c.decodeIfPresent(Double.self, forKey: .score) ?? 0
+        self.scoreSuffix = try c.decodeIfPresent(String.self, forKey: .scoreSuffix) ?? ""
+        self.userTitle = try c.decodeIfPresent(String.self, forKey: .userTitle) ?? ""
+        self.userTitleColor = try c.decodeIfPresent(String.self, forKey: .userTitleColor) ?? ""
+        self.userTitleBg = try c.decodeIfPresent(String.self, forKey: .userTitleBg) ?? ""
+        self.vipIcon = try c.decodeIfPresent(String.self, forKey: .vipIcon) ?? ""
+    }
+}
+
+/// SeriesReviewPage 是剧评流的一页。除评论条目与翻页游标外，首页还带
+/// extra 区的整页数据：AI 总结（AiSummary 为总述，AiItems 为分维度）、
+/// 筛选标签、可信分与打分人数、收藏数。翻页（带 cursor 的后续页）
+/// 时这些字段服务端未必再给，调用方应保留首页的值。
+public struct SeriesReviewPage: Codable, Hashable, Sendable {
+    public var items: [SeriesReviewItem]
+    public var cursor: String
+    public var hasMore: Bool
+    public var total: Int
+    public var aiSummary: String
+    public var aiItems: [ReviewAiItem]
+    public var filterTags: [ReviewFilterTag]
+    public var credibilityScore: Double
+    public var credibilityCount: Int
+    public var collectorsCount: Int
+
+    public init(items: [SeriesReviewItem] = [], cursor: String = "", hasMore: Bool = false, total: Int = 0, aiSummary: String = "", aiItems: [ReviewAiItem] = [], filterTags: [ReviewFilterTag] = [], credibilityScore: Double = 0, credibilityCount: Int = 0, collectorsCount: Int = 0) {
+        self.items = items
+        self.cursor = cursor
+        self.hasMore = hasMore
+        self.total = total
+        self.aiSummary = aiSummary
+        self.aiItems = aiItems
+        self.filterTags = filterTags
+        self.credibilityScore = credibilityScore
+        self.credibilityCount = credibilityCount
+        self.collectorsCount = collectorsCount
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case items
+        case cursor
+        case hasMore = "has_more"
+        case total
+        case aiSummary = "ai_summary"
+        case aiItems = "ai_items"
+        case filterTags = "filter_tags"
+        case credibilityScore = "credibility_score"
+        case credibilityCount = "credibility_count"
+        case collectorsCount = "collectors_count"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.items = try c.decodeIfPresent([SeriesReviewItem].self, forKey: .items) ?? []
+        self.cursor = try c.decodeIfPresent(String.self, forKey: .cursor) ?? ""
+        self.hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore) ?? false
+        self.total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
+        self.aiSummary = try c.decodeIfPresent(String.self, forKey: .aiSummary) ?? ""
+        self.aiItems = try c.decodeIfPresent([ReviewAiItem].self, forKey: .aiItems) ?? []
+        self.filterTags = try c.decodeIfPresent([ReviewFilterTag].self, forKey: .filterTags) ?? []
+        self.credibilityScore = try c.decodeIfPresent(Double.self, forKey: .credibilityScore) ?? 0
+        self.credibilityCount = try c.decodeIfPresent(Int.self, forKey: .credibilityCount) ?? 0
+        self.collectorsCount = try c.decodeIfPresent(Int.self, forKey: .collectorsCount) ?? 0
+    }
+}
+
+/// SeriesReviewSummary 是详情页剧评入口行要的摘要（旧版 book 剧评
+/// 接口）：平台原文的人点评文案（如「114人点评」）、打分人数、评论数，
+/// 以及首条剧评的评分与正文预览。整页数据走 SeriesReviews。
+public struct SeriesReviewSummary: Codable, Hashable, Sendable {
+    public var context: String
+    public var scoreCount: Int
+    public var commentCount: Int
+    public var firstScore: Double
+    public var firstText: String
+    public var hasFirst: Bool
+
+    public init(context: String = "", scoreCount: Int = 0, commentCount: Int = 0, firstScore: Double = 0, firstText: String = "", hasFirst: Bool = false) {
+        self.context = context
+        self.scoreCount = scoreCount
+        self.commentCount = commentCount
+        self.firstScore = firstScore
+        self.firstText = firstText
+        self.hasFirst = hasFirst
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case context
+        case scoreCount = "score_count"
+        case commentCount = "comment_count"
+        case firstScore = "first_score"
+        case firstText = "first_text"
+        case hasFirst = "has_first"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.context = try c.decodeIfPresent(String.self, forKey: .context) ?? ""
+        self.scoreCount = try c.decodeIfPresent(Int.self, forKey: .scoreCount) ?? 0
+        self.commentCount = try c.decodeIfPresent(Int.self, forKey: .commentCount) ?? 0
+        self.firstScore = try c.decodeIfPresent(Double.self, forKey: .firstScore) ?? 0
+        self.firstText = try c.decodeIfPresent(String.self, forKey: .firstText) ?? ""
+        self.hasFirst = try c.decodeIfPresent(Bool.self, forKey: .hasFirst) ?? false
     }
 }
 
@@ -2377,6 +2900,38 @@ public struct PanelCommentOptions: Encodable, Hashable, Sendable {
 /// ReplyCommentOptions 是二级回复流的一页请求。Cursor 是上一页给出的
 /// 游标（首页为空）；Count 是每页条数（<=0 时用官方默认 10）。
 public struct ReplyCommentOptions: Encodable, Hashable, Sendable {
+    public var cursor: String?
+    public var count: Int?
+
+    public init(cursor: String? = nil, count: Int? = nil) {
+        self.cursor = cursor
+        self.count = count
+    }
+}
+
+/// SeriesReviewOptions 是剧评流的一页请求。Cursor 是上一页给出的游标
+/// （首页为空，服务端原样回传）；Count 是每页条数（<=0 时用 10）；
+/// TagID 非空时按该筛选标签过滤（extra.filter_tag 里的 tag_id）。
+public struct SeriesReviewOptions: Encodable, Hashable, Sendable {
+    public var cursor: String?
+    public var count: Int?
+    public var tagId: String?
+
+    public init(cursor: String? = nil, count: Int? = nil, tagId: String? = nil) {
+        self.cursor = cursor
+        self.count = count
+        self.tagId = tagId
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case cursor
+        case count
+        case tagId = "tag_id"
+    }
+}
+
+/// SeriesReviewReplyOptions 是剧评二级回复流的一页请求。
+public struct SeriesReviewReplyOptions: Encodable, Hashable, Sendable {
     public var cursor: String?
     public var count: Int?
 

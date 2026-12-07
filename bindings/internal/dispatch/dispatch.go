@@ -136,12 +136,19 @@ var methods = map[string]method{
 		}
 		return c.RelatedVideo(ctx, id)
 	},
-	"relatedDramas": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
+	"relatedWorks": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
 		var id string
 		if err := arg(a, 0, &id); err != nil {
 			return nil, err
 		}
-		return c.RelatedDramas(ctx, id)
+		return c.RelatedWorks(ctx, id)
+	},
+	"guessYouLike": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
+		var id string
+		if err := arg(a, 0, &id); err != nil {
+			return nil, err
+		}
+		return c.GuessYouLike(ctx, id)
 	},
 	"getSeriesBatch": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
 		var ids []string

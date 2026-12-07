@@ -220,6 +220,80 @@ FilterRow 是短剧筛选页的一个选择行。Key 是该行的 select_items �
 | `name` | `name` | string |  |
 | `options` | `options` | [FilterOption](#filteroption) 列表 |  |
 
+### GuessDrama
+
+GuessDrama 是 506 里 507 子 cell 的一部短剧。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `series_id` | `seriesId` | string |  |
+| `title` | `title` | string |  |
+| `cover` | `cover` | string | Cover 是 507 下发的 .heic 封面（带签名的 fqnovelpic 链接，有过期时间）。 |
+| `rec_text` | `recText` | string | RecText 是服务端原样下发的热度文案，如「7368万热度」，直接展示。 |
+| `score` | `score` | string |  |
+| `episode_count` | `episodeCount` | int | EpisodeCount 是集数；0 表示待上线（与 content_type=1007 同义）。 |
+| `tags` | `tags` | string 列表 | Tags 是 category_schema 拆出的标签，App 取前 3 个展示。 |
+| `content_type` | `contentType` | int | ContentType 是 507 的内容类型：1 真人剧、1004 漫剧、1007 待上线。 |
+| `vertical` | `vertical` | bool | Vertical 是竖屏剧：封面高比 3:4；横屏剧封面宽比 4:3。 |
+| `upcoming` | `upcoming` | bool | Upcoming 是待上线（集数为 0 或 content_type=1007）。 |
+| `fallback_cover` | `fallbackCover` | string | FallbackCover 是批量详情取到的 JPEG 封面：.heic 在真机上解不出来时兜底用。 |
+
+### GuessMember
+
+GuessMember 是帖子里的一部剧。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `series_id` | `seriesId` | string |  |
+| `title` | `title` | string |  |
+| `episode_count` | `episodeCount` | int | EpisodeCount 是集数。 |
+| `cover` | `cover` | string | Cover 是批量详情取到的封面（JPEG）。 |
+| `heat` | `heat` | int64 | Heat 是详情里的原始热度分（批量详情给了才填）。 |
+
+### GuessPost
+
+GuessPost 是 cell/change 展开后的一篇 504 帖子（剧单广场）：标题、正文（按 skeleton 顺序）、配图、帖子里的剧。作者、点赞数、评论数接口里没有，不造假、不展示。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `post_id` | `postId` | string |  |
+| `title` | `title` | string |  |
+| `cover` | `cover` | string | Cover 是帖子的第一张 img-list 配图（.heic），剧单卡的封面就用它。 |
+| `fallback_cover` | `fallbackCover` | string | FallbackCover 是同一张配图的未签名 bytedance 原图链接（datas[0].web_uri）：.heic 在真机上解不出来时兜底用，空表示没有。 |
+| `segments` | `segments` | [GuessSegment](#guesssegment) 列表 | Segments 是正文段落，按 skeleton 里的出现顺序：文字段与配图交错。 |
+| `members` | `members` | [GuessMember](#guessmember) 列表 | Members 是帖子里的剧（series_card_id 批量换详情后），按帖子里的出现顺序。 |
+
+### GuessSegment
+
+GuessSegment 是帖子正文的一段：文字或配图。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `kind` | `kind` | string | Kind 是段落类型："text" 文字、"image" 配图。 |
+| `parts` | `parts` | [GuessTextPart](#guesstextpart) 列表 | Parts 是文字段的片段：普通文字与 #话题交错，话题段橙色显示。 |
+| `url` | `url` | string | URL 是配图的地址（img-list 的 web_url，.heic）。FallbackURL 是同一张配图的未签名原图链接（datas[0].web_uri），.heic 解不出来时兜底用。Width/Height 是原图尺寸（接口给了才填，供 App 按比例排版）。 |
+| `fallback_url` | `fallbackUrl` | string |  |
+| `width` | `width` | int |  |
+| `height` | `height` | int |  |
+
+### GuessTextPart
+
+GuessTextPart 是文字段里的一个片段。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `text` | `text` | string |  |
+| `topic` | `topic` | bool | Topic 是 #话题：橙色显示，v1 不做点开动作。 |
+
+### GuessYouLike
+
+GuessYouLike 是详情页「猜你喜欢」区的一次取回：plan 506 格。507 短剧直出；506 全是 557 图文贴时展开 cell/change 拿 504 帖子，两者不同时出现（帖子只在没有短剧时展开）。推荐位每次轮换，不缓存。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `dramas` | `dramas` | [GuessDrama](#guessdrama) 列表 |  |
+| `posts` | `posts` | [GuessPost](#guesspost) 列表 |  |
+
 ### HotBoard
 
 HotBoard 是一个热榜。作品榜（短剧热搜榜、漫剧热搜榜、短剧新剧榜）填充 Items；热点话题榜填充 Topics。出现哪些榜单因调用而异。
@@ -535,6 +609,42 @@ RelatedVideo 是小说关联的一部改编短剧（related_video 的 related_vi
 | `cover` | `cover` | string |  |
 | `sub_title` | `subTitle` | string |  |
 
+### RelatedWork
+
+RelatedWork 是 plan 接口 show_type=547 格里的一部相关作品：SeriesID 可直接进短剧详情；TagText 是服务端原样下发的角标文案（tag_info.text：家族季为「第N季」，跨改编为「同IP」）；Upcoming 为真表示预约壳——集数为 0（episode_cnt=0，如废土第四季），此时副标题不写「共0集」，改写「即将上线」。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `series_id` | `seriesId` | string |  |
+| `title` | `title` | string |  |
+| `cover` | `cover` | string |  |
+| `episode_count` | `episodeCount` | int |  |
+| `score` | `score` | string |  |
+| `season_index` | `seasonIndex` | int |  |
+| `tag_text` | `tagText` | string |  |
+| `vertical` | `vertical` | bool |  |
+| `upcoming` | `upcoming` | bool |  |
+| `season_count` | `seasonCount` | int | SeasonCount 是同 IP 该部剧的真实季数：系列剧行（Seasons，与详情页选季同一份数据）给出的季数，不是本次 plan 返回里数出来的条数——plan 每次只抽一部分季回来。 |
+
+### ReviewAiItem
+
+ReviewAiItem 是 AI 剧评总结的一个维度（extra.ai_summary.items）。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `dimension` | `dimension` | string |  |
+| `text` | `text` | string |  |
+
+### ReviewFilterTag
+
+ReviewFilterTag 是剧评页顶部的筛选标签（extra.filter_tag）：点选后以 TagID 重新请求列表（business_param.tag_id）。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `id` | `id` | string |  |
+| `name` | `name` | string |  |
+| `count` | `count` | int64 |  |
+
 ### Season
 
 Season 是合集（多季合集）中的一项。
@@ -585,6 +695,51 @@ SeriesDetail 是一部短剧及其分集，由批量读取返回。
 |---|---|---|---|
 | `series` | `series` | [Series](#series) 或 null |  |
 | `episodes` | `episodes` | [Episode](#episode) 列表 |  |
+
+### SeriesReviewItem
+
+SeriesReviewItem 是一条剧评（整部剧维度的带分评论，与分集评论面板是两条流，见 Client.SeriesReviews）。在面板条目字段之外多带：评分（10 分制，服务端 expand.score）、评分后文案（expand.score_suffix_text，如「观看39分钟后点评」，服务端原文）、作者身份徽章（user_tag 的 user_title_info，如「出品方」，含官方给的文字/底色）与 VIP 图标。
+
+包含 [CommentPanelItem](#commentpanelitem) 的全部字段。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `score` | `score` | float |  |
+| `score_suffix` | `scoreSuffix` | string |  |
+| `user_title` | `userTitle` | string |  |
+| `user_title_color` | `userTitleColor` | string |  |
+| `user_title_bg` | `userTitleBg` | string |  |
+| `vip_icon` | `vipIcon` | string |  |
+
+### SeriesReviewPage
+
+SeriesReviewPage 是剧评流的一页。除评论条目与翻页游标外，首页还带 extra 区的整页数据：AI 总结（AiSummary 为总述，AiItems 为分维度）、筛选标签、可信分与打分人数、收藏数。翻页（带 cursor 的后续页）时这些字段服务端未必再给，调用方应保留首页的值。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `items` | `items` | [SeriesReviewItem](#seriesreviewitem) 列表 |  |
+| `cursor` | `cursor` | string |  |
+| `has_more` | `hasMore` | bool |  |
+| `total` | `total` | int |  |
+| `ai_summary` | `aiSummary` | string |  |
+| `ai_items` | `aiItems` | [ReviewAiItem](#reviewaiitem) 列表 |  |
+| `filter_tags` | `filterTags` | [ReviewFilterTag](#reviewfiltertag) 列表 |  |
+| `credibility_score` | `credibilityScore` | float |  |
+| `credibility_count` | `credibilityCount` | int64 |  |
+| `collectors_count` | `collectorsCount` | int64 |  |
+
+### SeriesReviewSummary
+
+SeriesReviewSummary 是详情页剧评入口行要的摘要（旧版 book 剧评接口）：平台原文的人点评文案（如「114人点评」）、打分人数、评论数，以及首条剧评的评分与正文预览。整页数据走 SeriesReviews。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `context` | `context` | string |  |
+| `score_count` | `scoreCount` | int64 |  |
+| `comment_count` | `commentCount` | int64 |  |
+| `first_score` | `firstScore` | float |  |
+| `first_text` | `firstText` | string |  |
+| `has_first` | `hasFirst` | bool |  |
 
 ### SeriesStatus
 
@@ -841,6 +996,25 @@ PanelCommentOptions 是评论面板流的一页请求。Cursor 是上一页给�
 ### ReplyCommentOptions
 
 ReplyCommentOptions 是二级回复流的一页请求。Cursor 是上一页给出的游标（首页为空）；Count 是每页条数（<=0 时用官方默认 10）。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `cursor` | string |  |
+| `count` | int |  |
+
+### SeriesReviewOptions
+
+SeriesReviewOptions 是剧评流的一页请求。Cursor 是上一页给出的游标（首页为空，服务端原样回传）；Count 是每页条数（<=0 时用 10）；TagID 非空时按该筛选标签过滤（extra.filter_tag 里的 tag_id）。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `cursor` | string |  |
+| `count` | int |  |
+| `tag_id` | string |  |
+
+### SeriesReviewReplyOptions
+
+SeriesReviewReplyOptions 是剧评二级回复流的一页请求。
 
 | 字段 | 类型 | 说明 |
 |---|---|---|

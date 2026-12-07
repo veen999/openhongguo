@@ -313,11 +313,18 @@ type Transport interface {
 |---|---|---|
 | `GetSeries` | `getSeries(seriesId)` | 加载一部短剧的详情 |
 | `GetSeriesBatch` | `getSeriesBatch(seriesIds)` | 加载多部短剧及其分集，按请求顺序返回 |
+| `GetSeriesDetailV1` | `getSeriesDetailV1(seriesId)` | 加载单部短剧的全量详情（multi_video_detail 无场景段版式）：返回结构与 GetSeriesBatch 的单条一致（同一解析器），但一次只查一部、响应含 video_relate_book 全量字段 |
 | `ListEpisodes` | `listEpisodes(seriesId, options)` | 加载一部短剧的分集列表 |
 | `ListDanmaku` | `listDanmaku(seriesId, episodeId, options)` | 加载一集的弹幕，一次一页 |
 | `Seasons` | `seasons(seriesId)` | 列出多季短剧的全部季 |
 | `SeriesRecommend` | `seriesRecommend(seriesId)` | 加载一部短剧的相关推荐 |
 | `GetAlbum` | `getAlbum(albumId)` | 加载一个合集（多季合集）及其各季 |
+| `RelatedWorks` | `relatedWorks(seriesId)` | 返回一部短剧的相关作品（详情页「相关短剧」区） |
+| `RelatedVideo` | `relatedVideo(bookId)` | 加载一部小说关联的改编短剧列表（小说→短剧方向）：GET /reading/reader/related_video/v1/，参数只有 book_id |
+| `GuessYouLike` | `guessYouLike(seriesId)` | 返回详情页「猜你喜欢」区：同一份 plan 响应（与 RelatedWorks 同款请求）里的 show_type=506 格 |
+| `Upcoming` | `upcoming(cursor)` | 加载预告榜的一页：同一 subscribe/list 接口的 tab_type 2 面板，返回远期已宣布作品（数周至数月后上线），条目形状与上新日历相同（Online 恒 false，Heat 是「N万人预约」，Note 是「预计X上线」文案，PublishAt 多数有确切时刻、少数只有月份时为零值） |
+| `CellChangeRaw` | 探针 helper，不进绑定 | 是猜你喜欢 557 展开的探针 helper：GET bookmall/cell/change/v74532/?cell_id=…&plan_id=…（两个 id 来自 557 子 cell 的 cell_url），返回原始响应字节 |
+| `PlanRelatedRaw` | 探针 helper，不进绑定 | 返回 RelatedWorks 同款 plan 请求的原始响应体，供探针检查 video_data 条目里除已映射字段外是否还带有家族标识（如合集 id、小说 id） |
 
 ### 榜单与分类
 
@@ -344,6 +351,11 @@ type Transport interface {
 | Go | 其他语言 | 作用 |
 |---|---|---|
 | `CommentList` | `commentList(episodeId, seriesId, options)` | 加载一集的评论与弹幕，一次一个时间窗口 |
+| `CommentPanelList` | `commentPanelList(episodeId, seriesId, options)` | 加载一集的官方评论面板流：与 CommentList 是同一条 comment/list 路由的两种请求形状——CommentList 是弹幕形状（服务端采样、条目不带昵称头像），本方法是官方 App 评论面板的形状（comment_source=4 NovelItemComment、server_channel=18 NovelItemList、comment_type=4 NewItem、sort=1 SmartHot，business_param 带 need_count 与 req_type=video_innerflow；参数形状与枚举值 2026-11-22 反编译官方 7.4.5.16 得出） |
+| `CommentReplyList` | `commentReplyList(commentId, episodeId, seriesId, options)` | 加载一条评论的二级回复（官方 App 点「展开 N 条回复」时的请求）：专用 reply/list 路由、路径参数为父评论 id，body 是 BizGetReplyListRequest 形状（comment_source=504 NovelItemReply、server_channel=18、comment_type=4、group_id=分集 id、group_type=30、business_param 只带 book_id） |
+| `SeriesReviews` | `seriesReviews(seriesId, options)` | 加载一页剧评（整部剧维度的带分评论）：与分集评论面板是同一条 comment/list 路由的另一种请求形状——剧评页形状（group_type=Book、comment_source=NovelBookComment、server_channel= NovelPlayletCommentInnerList、comment_type=Book，参数形状 2026-12-05 匿名实测打通） |
+| `SeriesReviewSummary` | `seriesReviewSummary(seriesId)` | 加载详情页剧评入口行的摘要（旧版 book 剧评接口的平台原文文案与首条剧评）：Context 形如「114人点评」，是平台自己的计数口径；整页剧评走 SeriesReviews，两条流的计数口径不同是平台本身如此 |
+| `SeriesReviewReplies` | `seriesReviewReplies(commentId, seriesId, options)` | 加载一条剧评的二级回复（剧评页点「全部 N 条回复」展开时的请求）：专用 reply/list 路由、路径参数为父剧评 id，body 是剧评形状（comment_source=NovelBookReply=501、server_channel=34、comment_type=Book、group_id/book_id=剧 id、ref_comment_id=父剧评 id；2026-12-05 匿名实测） |
 
 ### 小说与听书
 
@@ -366,6 +378,9 @@ type Transport interface {
 | `DebugChannels` | `debugChannels(episodeId)` | runs each playback issuance channel exactly once for diagnostics and reports per-channel outcome. |
 | `ContentKey` | 并入 `resolvePlayback` 的结果 | 从播放模型算出加密分集的内容密钥 |
 | `ResetDevice` | `resetDevice()` | 丢弃当前匿名设备，并注册一台新设备 |
+| `ProbePlaybackChannels` | `probePlaybackChannels()` | 并发探测全部本地取址通道（应用启动时调用）：每条通道用探针集各试一次，结果落进通道健康表——发放的通道记成功并成为首选，空发放的进 45 秒冷却 |
+| `ProbeSigningMode` | `probeSigningMode(mode)` | 快速检测一种计算方式「现在能不能取到流」：弹层检测只做快速实测，不做深度确认——深度确认（多通道复核、试用期复探）是后台判定缓存的活，不该让用户盯着弹层等（2026-11-25 链路级口径下本地检测跑满 128 秒且确认按钮被检测锁死，用户实测痛斥后改为快速口径） |
+| `FetchConfigSnapshot` | `configSnapshot()` | 拉取上游 AB 配置并更新客户端内的生效快照（dr_scene 随即作用于后续取址） |
 <!-- /gen:methods-go -->
 
 ## 命令行演示

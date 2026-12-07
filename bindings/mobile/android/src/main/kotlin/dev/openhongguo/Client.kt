@@ -197,9 +197,13 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
     suspend fun relatedVideo(bookId: String): List<RelatedVideo> =
         call("relatedVideo", bookId).asList { RelatedVideo.fromJson(it.asObject()) }
 
-    /** 小说的改编短剧（小说页「相关短剧」区）：端点直读优先，匿名恒空时走搜索反查核对。 */
-    suspend fun relatedDramas(bookId: String): List<RelatedVideo> =
-        call("relatedDramas", bookId).asList { RelatedVideo.fromJson(it.asObject()) }
+    /** 一部短剧的相关作品（详情页「相关短剧」区）：plan 接口一次取回，家族季已按角标排除、只留跨改编；无跨改编时返回空列表。 */
+    suspend fun relatedWorks(seriesId: String): List<RelatedWork> =
+        call("relatedWorks", seriesId).asList { RelatedWork.fromJson(it.asObject()) }
+
+    /** 详情页「猜你喜欢」（plan 506 格）：507 短剧直出；全是 557 图文贴时展开 cell/change 拿 504 帖子；都没有时返回空结果。 */
+    suspend fun guessYouLike(seriesId: String): GuessYouLike =
+        GuessYouLike.fromJson(call("guessYouLike", seriesId).asObject())
 
     /** 一部剧的分集列表。 */
     suspend fun listEpisodes(seriesId: String, options: EpisodeOptions = EpisodeOptions()): Page<Episode> =

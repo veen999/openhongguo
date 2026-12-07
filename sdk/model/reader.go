@@ -40,6 +40,27 @@ type RelatedVideo struct {
 	SubTitle       string `json:"sub_title,omitempty"`
 }
 
+// RelatedWork 是 plan 接口 show_type=547 格里的一部相关作品：
+// SeriesID 可直接进短剧详情；TagText 是服务端原样下发的角标
+// 文案（tag_info.text：家族季为「第N季」，跨改编为「同IP」）；
+// Upcoming 为真表示预约壳——集数为 0（episode_cnt=0，如废土
+// 第四季），此时副标题不写「共0集」，改写「即将上线」。
+type RelatedWork struct {
+	SeriesID     string `json:"series_id"`
+	Title        string `json:"title"`
+	Cover        string `json:"cover,omitempty"`
+	EpisodeCount int    `json:"episode_count"`
+	Score        string `json:"score,omitempty"`
+	SeasonIndex  int    `json:"season_index"`
+	TagText      string `json:"tag_text,omitempty"`
+	Vertical     bool   `json:"vertical"`
+	Upcoming     bool   `json:"upcoming"`
+	// SeasonCount 是同 IP 该部剧的真实季数：系列剧行
+	// （Seasons，与详情页选季同一份数据）给出的季数，不是本次
+	// plan 返回里数出来的条数——plan 每次只抽一部分季回来。
+	SeasonCount  int    `json:"season_count,omitempty"`
+}
+
 // ToneEntry 是音色表里的一条可选音色。
 type ToneEntry struct {
 	// ID 是 TTS 音色 id（>0）；真人主播条目为 0。
