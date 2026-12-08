@@ -340,6 +340,26 @@ export interface GuessDrama {
 }
 
 /**
+ * GuessImage 是图文帖的一张配图（img-list 的 datas[] 一项）。
+ */
+export interface GuessImage {
+  /**
+   * URL 是配图地址（datas[].web_url，签名的 .heic）。
+   */
+  url: string;
+  /**
+   * FallbackURL 是同一张图的 datas[].web_uri（未签名 TOS 对象键），
+   * .heic 解不出来时兜底用，空表示没有。
+   */
+  fallback_url?: string;
+  /**
+   * Width/Height 是原图尺寸（datas[].width/height，接口给了才填）。
+   */
+  width?: number;
+  height?: number;
+}
+
+/**
  * GuessMember 是帖子里的一部剧。
  */
 export interface GuessMember {
@@ -357,6 +377,11 @@ export interface GuessMember {
    * Heat 是详情里的原始热度分（批量详情给了才填）。
    */
   heat?: number;
+  /**
+   * Category 是分类副标题（批量详情 secondary_infos 中 data_type=3
+   * 的前两项以「·」连接，如「奇幻·系统」）；待上线成员常为空。
+   */
+  category?: string;
 }
 
 /**
@@ -378,7 +403,14 @@ export interface GuessPost {
    */
   fallback_cover?: string;
   /**
+   * Images 是帖子全部配图，按 img-list 的 datas[] 原序；详情页轮播用。
+   * 实测一篇帖子一个 img-list 素材、datas[] 1–12 张，尺寸在每项的
+   * width/height（素材顶层恒为 0）。Cover/FallbackCover 即 Images[0]。
+   */
+  images?: GuessImage[];
+  /**
    * Segments 是正文段落，按 skeleton 里的出现顺序：文字段与配图交错。
+   * img-list 在此按 datas[] 展开成逐张 image 段，与 Images 同序。
    */
   segments?: GuessSegment[];
   /**
@@ -423,9 +455,10 @@ export interface GuessTextPart {
 
 /**
  * GuessYouLike 是详情页「猜你喜欢」区的一轮取回：plan（from=
- * detail_page_recommend）取 506 格（507 短剧与 557 图文帖混排，
- * 服务端按推荐位随机交错），首轮再 cell/change 按 related_book_id +
- * 累积 filter_ids 拉 507 短剧出新；续拉只走 cell/change。Posts 只在
+ * detail_page_more_related + extra_params）取 506 格（507 短剧与
+ * 557 图文帖混排），首轮再 cell/change 按官方 offset/session 线程
+ * 拉一轮；续拉只走 cell/change 线程推进，has_more=false 即停。
+ * Posts 只在
  * 首轮出现（plan 首屏的 557，整会话只拉一次，不重复请求）；Dramas
  * 是首轮 plan 的 507（按原序在前）加本轮 cell/change 新出的 507。
  * Order 是首轮混排顺序："d:<series_id>" 短剧、"p:<post_id>" 图文帖，

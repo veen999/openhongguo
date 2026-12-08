@@ -695,6 +695,40 @@ public struct GuessDrama: Codable, Hashable, Sendable {
     }
 }
 
+/// GuessImage 是图文帖的一张配图（img-list 的 datas[] 一项）。
+public struct GuessImage: Codable, Hashable, Sendable {
+    /// URL 是配图地址（datas[].web_url，签名的 .heic）。
+    public var url: String
+    /// FallbackURL 是同一张图的 datas[].web_uri（未签名 TOS 对象键），
+    /// .heic 解不出来时兜底用，空表示没有。
+    public var fallbackUrl: String
+    /// Width/Height 是原图尺寸（datas[].width/height，接口给了才填）。
+    public var width: Int
+    public var height: Int
+
+    public init(url: String = "", fallbackUrl: String = "", width: Int = 0, height: Int = 0) {
+        self.url = url
+        self.fallbackUrl = fallbackUrl
+        self.width = width
+        self.height = height
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case url
+        case fallbackUrl = "fallback_url"
+        case width
+        case height
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        self.fallbackUrl = try c.decodeIfPresent(String.self, forKey: .fallbackUrl) ?? ""
+        self.width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 0
+        self.height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
+    }
+}
+
 /// GuessMember 是帖子里的一部剧。
 public struct GuessMember: Codable, Hashable, Sendable {
     public var seriesId: String
@@ -705,13 +739,17 @@ public struct GuessMember: Codable, Hashable, Sendable {
     public var cover: String
     /// Heat 是详情里的原始热度分（批量详情给了才填）。
     public var heat: Int
+    /// Category 是分类副标题（批量详情 secondary_infos 中 data_type=3
+    /// 的前两项以「·」连接，如「奇幻·系统」）；待上线成员常为空。
+    public var category: String
 
-    public init(seriesId: String = "", title: String = "", episodeCount: Int = 0, cover: String = "", heat: Int = 0) {
+    public init(seriesId: String = "", title: String = "", episodeCount: Int = 0, cover: String = "", heat: Int = 0, category: String = "") {
         self.seriesId = seriesId
         self.title = title
         self.episodeCount = episodeCount
         self.cover = cover
         self.heat = heat
+        self.category = category
     }
 
     enum CodingKeys: String, CodingKey {
@@ -720,6 +758,7 @@ public struct GuessMember: Codable, Hashable, Sendable {
         case episodeCount = "episode_count"
         case cover
         case heat
+        case category
     }
 
     public init(from decoder: Decoder) throws {
@@ -729,6 +768,7 @@ public struct GuessMember: Codable, Hashable, Sendable {
         self.episodeCount = try c.decodeIfPresent(Int.self, forKey: .episodeCount) ?? 0
         self.cover = try c.decodeIfPresent(String.self, forKey: .cover) ?? ""
         self.heat = try c.decodeIfPresent(Int.self, forKey: .heat) ?? 0
+        self.category = try c.decodeIfPresent(String.self, forKey: .category) ?? ""
     }
 }
 
@@ -744,16 +784,22 @@ public struct GuessPost: Codable, Hashable, Sendable {
     /// FallbackCover 是同一张配图的未签名 bytedance 原图链接（datas[0].web_uri）：
     /// .heic 在真机上解不出来时兜底用，空表示没有。
     public var fallbackCover: String
+    /// Images 是帖子全部配图，按 img-list 的 datas[] 原序；详情页轮播用。
+    /// 实测一篇帖子一个 img-list 素材、datas[] 1–12 张，尺寸在每项的
+    /// width/height（素材顶层恒为 0）。Cover/FallbackCover 即 Images[0]。
+    public var images: [GuessImage]
     /// Segments 是正文段落，按 skeleton 里的出现顺序：文字段与配图交错。
+    /// img-list 在此按 datas[] 展开成逐张 image 段，与 Images 同序。
     public var segments: [GuessSegment]
     /// Members 是帖子里的剧（series_card_id 批量换详情后），按帖子里的出现顺序。
     public var members: [GuessMember]
 
-    public init(postId: String = "", title: String = "", cover: String = "", fallbackCover: String = "", segments: [GuessSegment] = [], members: [GuessMember] = []) {
+    public init(postId: String = "", title: String = "", cover: String = "", fallbackCover: String = "", images: [GuessImage] = [], segments: [GuessSegment] = [], members: [GuessMember] = []) {
         self.postId = postId
         self.title = title
         self.cover = cover
         self.fallbackCover = fallbackCover
+        self.images = images
         self.segments = segments
         self.members = members
     }
@@ -763,6 +809,7 @@ public struct GuessPost: Codable, Hashable, Sendable {
         case title
         case cover
         case fallbackCover = "fallback_cover"
+        case images
         case segments
         case members
     }
@@ -773,6 +820,7 @@ public struct GuessPost: Codable, Hashable, Sendable {
         self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         self.cover = try c.decodeIfPresent(String.self, forKey: .cover) ?? ""
         self.fallbackCover = try c.decodeIfPresent(String.self, forKey: .fallbackCover) ?? ""
+        self.images = try c.decodeIfPresent([GuessImage].self, forKey: .images) ?? []
         self.segments = try c.decodeIfPresent([GuessSegment].self, forKey: .segments) ?? []
         self.members = try c.decodeIfPresent([GuessMember].self, forKey: .members) ?? []
     }
@@ -845,9 +893,10 @@ public struct GuessTextPart: Codable, Hashable, Sendable {
 }
 
 /// GuessYouLike 是详情页「猜你喜欢」区的一轮取回：plan（from=
-/// detail_page_recommend）取 506 格（507 短剧与 557 图文帖混排，
-/// 服务端按推荐位随机交错），首轮再 cell/change 按 related_book_id +
-/// 累积 filter_ids 拉 507 短剧出新；续拉只走 cell/change。Posts 只在
+/// detail_page_more_related + extra_params）取 506 格（507 短剧与
+/// 557 图文帖混排），首轮再 cell/change 按官方 offset/session 线程
+/// 拉一轮；续拉只走 cell/change 线程推进，has_more=false 即停。
+/// Posts 只在
 /// 首轮出现（plan 首屏的 557，整会话只拉一次，不重复请求）；Dramas
 /// 是首轮 plan 的 507（按原序在前）加本轮 cell/change 新出的 507。
 /// Order 是首轮混排顺序："d:<series_id>" 短剧、"p:<post_id>" 图文帖，

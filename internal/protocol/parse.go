@@ -3935,6 +3935,16 @@ func anyID(v any) string {
 type GuessMixed struct {
 	// CellID 是 506 格的 cell_id（优先 cell_id_str，64 位防丢精度）。
 	CellID string
+	// SessionID 是 plan 顶层 session_id；官方续拉首轮就带上它
+	// （zr3.f0.K 取 GetBookMallHomePageResponse.sessionId）。
+	SessionID string
+	// NextOffset 是 plan 顶层 next_offset；官方 t()=false 分支的
+	// 首轮 cell/change offset 取它（实测为 0，首轮回 plan 同批，
+	// 之后按 cell/change 的 next_offset 线程推进）。
+	NextOffset int64
+	// HasMore 是 506 格自身的 has_more（官方 zr3.f0.I 存它作
+	// loadMore 门控）。
+	HasMore bool
 	// Dramas 是 plan 里的 507，按原序。
 	Dramas []model.GuessDrama
 	// Posts 是 plan 里的 557 图文帖，按原序；只拉一次（首屏）。
@@ -3943,7 +3953,7 @@ type GuessMixed struct {
 	Order []string
 }
 
-// ParsePlanGuessMixed 解析 plan 接口（from=detail_page_recommend）
+// ParsePlanGuessMixed 解析 plan 接口（from=detail_page_more_related）
 // 响应里的 show_type=506「猜你喜欢」格：按 cell_data 原序返回 507
 // 短剧与 557 图文帖的混排。557 的 post_data 与 504 帖子同形
 // （content 是 materials + skeleton 的 JSON 字符串），复用
@@ -3953,9 +3963,11 @@ func ParsePlanGuessMixed(raw []byte) (GuessMixed, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var env struct {
-		Code int    `json:"code"`
-		Data any    `json:"data"`
-		Msg  string `json:"message"`
+		Code       int    `json:"code"`
+		Data       any    `json:"data"`
+		Msg        string `json:"message"`
+		SessionID  string `json:"session_id"`
+		NextOffset int64  `json:"next_offset"`
 	}
 	if err := dec.Decode(&env); err != nil {
 		return GuessMixed{}, err
@@ -3986,9 +3998,9 @@ func ParsePlanGuessMixed(raw []byte) (GuessMixed, error) {
 	}
 	slot := find(env.Data)
 	if slot == nil {
-		return GuessMixed{}, nil
+		return GuessMixed{SessionID: env.SessionID, NextOffset: env.NextOffset}, nil
 	}
-	out := GuessMixed{}
+	out := GuessMixed{SessionID: env.SessionID, NextOffset: env.NextOffset, HasMore: slot["has_more"] == true}
 	if s, ok := slot["cell_id_str"].(string); ok && s != "" {
 		out.CellID = s
 	} else {
@@ -4070,17 +4082,48 @@ func parsePlanPost(pm map[string]any) (model.GuessPost, bool) {
 	return post, true
 }
 
-// ParseCellChangeDramas 解析 cell/change（v74532，猜你喜欢新流）的
+// ParseCellChangeDramas 解析 cell/change（v74532，猜你喜欢）的
 // 响应：data.cell_view.cell_data[] 里 show_type=507 的 video_data，
 // 逐条按 guessDramaFromMap 映射（与 plan 里的 507 同形），按
-// series_id 去重（留第一条）、跳过空 id。has_more/next_offset 不可
-// 信（池子耗尽时仍回 has_more=true、同一批反复出现），不解析、
-// 不返回——耗尽由调用方按连续 0 新判定。
+// series_id 去重（留第一条）、跳过空 id。557 图文帖只在 plan
+// 首屏取一次，续拉回的帖子在这里忽略。
 func ParseCellChangeDramas(raw []byte) ([]model.GuessDrama, error) {
+	page, err := ParseCellChangeGuessPage(raw)
+	return page.Dramas, err
+}
+
+// ParseCellChangeGuess 同 ParseCellChangeDramas，另返回响应
+// data.session_id。
+func ParseCellChangeGuess(raw []byte) ([]model.GuessDrama, string, error) {
+	page, err := ParseCellChangeGuessPage(raw)
+	return page.Dramas, page.SessionID, err
+}
+
+// CellChangeGuessPage 是猜你喜欢一轮 cell/change 的结果：507 短剧
+// 加官方分页线程（zr3.f0.E/F：hasMore/nextOffset/sessionId 每轮
+// 写回，下一轮 offset/session_id 照带；has_more=false 即停，不
+// 换新 session、不重走 plan）。
+type CellChangeGuessPage struct {
+	Dramas     []model.GuessDrama
+	SessionID  string
+	NextOffset int64
+	HasMore    bool
+}
+
+// ParseCellChangeGuessPage 解析一轮 cell/change 并带出分页线程。
+// 旧流（offset=0+filter_ids）下 has_more/next_offset 不可信；官方
+// 线程（extra_params show_double_col+with_other_genre、offset/
+// session 线程、无 filter_ids）下实测可靠：废土 next_offset
+// 0→6→…→60 后 has_more=false，灵葫 20 轮 offset 到 120 仍
+// has_more=true（probe-guess-official.txt）。
+func ParseCellChangeGuessPage(raw []byte) (CellChangeGuessPage, error) {
 	var env struct {
 		Code int `json:"code"`
 		Data struct {
-			View struct {
+			SessionID  string `json:"session_id"`
+			NextOffset int64  `json:"next_offset"`
+			HasMore    bool   `json:"has_more"`
+			View       struct {
 				CellData []struct {
 					ShowType  int              `json:"show_type"`
 					VideoData []map[string]any `json:"video_data"`
@@ -4090,13 +4133,17 @@ func ParseCellChangeDramas(raw []byte) ([]model.GuessDrama, error) {
 		Msg string `json:"message"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, err
+		return CellChangeGuessPage{}, err
 	}
 	if env.Code != 0 {
-		return nil, fmt.Errorf("cell change dramas: code %d", env.Code)
+		return CellChangeGuessPage{}, fmt.Errorf("cell change dramas: code %d", env.Code)
 	}
 	seen := map[string]bool{}
-	var out []model.GuessDrama
+	page := CellChangeGuessPage{
+		SessionID:  env.Data.SessionID,
+		NextOffset: env.Data.NextOffset,
+		HasMore:    env.Data.HasMore,
+	}
 	for _, cd := range env.Data.View.CellData {
 		if cd.ShowType != 507 {
 			continue
@@ -4107,10 +4154,10 @@ func ParseCellChangeDramas(raw []byte) ([]model.GuessDrama, error) {
 				continue
 			}
 			seen[w.SeriesID] = true
-			out = append(out, w)
+			page.Dramas = append(page.Dramas, w)
 		}
 	}
-	return out, nil
+	return page, nil
 }
 
 // guessDramaFromMap 把一个 507 video_data 条目映射成 GuessDrama。
@@ -4308,30 +4355,46 @@ func parseCellChangePost(postID, content string) (model.GuessPost, error) {
 	}
 	post := model.GuessPost{PostID: postID}
 	mats := c.Materials
-	// imgURL 取 img-list 素材的图：web_url 是签名的 .heic；datas[0].web_uri
-	// 是同一张图的未签名 bytedance 原图链接，.heic 解不出来时兜底用。
-	// 宽高接口常不给（0x0），App 按默认比例排版。
-	imgURL := func(idx int) (string, string, int, int) {
+	// imgList 展开 img-list 素材的全部配图：一篇帖子恰好一个
+	// img-list，图片列表在 data.datas[]（实测 1–12 张），每项的
+	// web_url 是签名的 .heic、web_uri 是未签名 TOS 对象键（兜底）、
+	// width/height 是原图尺寸。素材顶层 web_url/width/height 恒空/0，
+	// 只在 datas 缺失时兜底成单图。旧实现只取 datas[0] 且读顶层
+	// 尺寸，第 2–N 张图与全部尺寸都被丢掉（2026-12-08 探针
+	// probe-post-images.txt：用户截图帖实际 12 张）。
+	imgList := func(idx int) []model.GuessImage {
 		if idx < 0 || idx >= len(mats) {
-			return "", "", 0, 0
+			return nil
 		}
 		d := mats[idx].Data
-		u, _ := d["web_url"].(string)
-		fb := ""
-		if datas, ok := d["datas"].([]any); ok && len(datas) > 0 {
-			if dm, ok := datas[0].(map[string]any); ok {
-				fb, _ = dm["web_uri"].(string)
-				if u == "" {
-					u, _ = dm["web_url"].(string)
+		var out []model.GuessImage
+		if datas, ok := d["datas"].([]any); ok {
+			for _, item := range datas {
+				dm, ok := item.(map[string]any)
+				if !ok {
+					continue
 				}
+				u, _ := dm["web_url"].(string)
+				if u == "" {
+					continue
+				}
+				fb, _ := dm["web_uri"].(string)
+				if fb == u {
+					fb = ""
+				}
+				w, _ := dm["width"].(float64)
+				h, _ := dm["height"].(float64)
+				out = append(out, model.GuessImage{URL: u, FallbackURL: fb, Width: int(w), Height: int(h)})
 			}
 		}
-		if fb == u {
-			fb = ""
+		if len(out) == 0 {
+			if u, _ := d["web_url"].(string); u != "" {
+				w, _ := d["width"].(float64)
+				h, _ := d["height"].(float64)
+				out = append(out, model.GuessImage{URL: u, Width: int(w), Height: int(h)})
+			}
 		}
-		w, _ := d["width"].(float64)
-		h, _ := d["height"].(float64)
-		return u, fb, int(w), int(h)
+		return out
 	}
 	for _, m := range skeletonTokenRe.FindAllStringSubmatch(c.Skeleton.Data, -1) {
 		switch {
@@ -4350,8 +4413,12 @@ func parseCellChangePost(postID, content string) (model.GuessPost, error) {
 			idx, _ := strconv.Atoi(m[3])
 			switch m[4] {
 			case "img-list":
-				if u, fb, w, h := imgURL(idx); u != "" {
-					post.Segments = append(post.Segments, model.GuessSegment{Kind: "image", URL: u, FallbackURL: fb, Width: w, Height: h})
+				for _, img := range imgList(idx) {
+					post.Images = append(post.Images, img)
+					post.Segments = append(post.Segments, model.GuessSegment{
+						Kind: "image", URL: img.URL, FallbackURL: img.FallbackURL,
+						Width: img.Width, Height: img.Height,
+					})
 				}
 			case "series_card_id":
 				if idx >= 0 && idx < len(mats) {
@@ -4392,13 +4459,10 @@ func parseCellChangePost(postID, content string) (model.GuessPost, error) {
 		kept = append(kept, m)
 	}
 	post.Members = kept
-	// 卡片封面是帖子的第一张配图（实测每篇帖子恰好 1 张 img-list）。
-	for _, s := range post.Segments {
-		if s.Kind == "image" && s.URL != "" {
-			post.Cover = s.URL
-			post.FallbackCover = s.FallbackURL
-			break
-		}
+	// 卡片封面是帖子的第一张配图（img-list datas[0]）。
+	if len(post.Images) > 0 {
+		post.Cover = post.Images[0].URL
+		post.FallbackCover = post.Images[0].FallbackURL
 	}
 	return post, nil
 }

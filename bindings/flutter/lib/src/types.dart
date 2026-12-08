@@ -718,6 +718,41 @@ class GuessDrama {
       };
 }
 
+/// GuessImage 是图文帖的一张配图（img-list 的 datas[] 一项）。
+class GuessImage {
+  /// URL 是配图地址（datas[].web_url，签名的 .heic）。
+  final String url;
+  /// FallbackURL 是同一张图的 datas[].web_uri（未签名 TOS 对象键），
+  /// .heic 解不出来时兜底用，空表示没有。
+  final String fallbackUrl;
+  /// Width/Height 是原图尺寸（datas[].width/height，接口给了才填）。
+  final int width;
+  final int height;
+
+  const GuessImage({
+    this.url = '',
+    this.fallbackUrl = '',
+    this.width = 0,
+    this.height = 0,
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory GuessImage.fromJson(Map<String, dynamic> j) => GuessImage(
+        url: _asString(j['url']),
+        fallbackUrl: _asString(j['fallback_url']),
+        width: _asInt(j['width']),
+        height: _asInt(j['height']),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'url': url,
+        'fallback_url': fallbackUrl,
+        'width': width,
+        'height': height,
+      };
+}
+
 /// GuessMember 是帖子里的一部剧。
 class GuessMember {
   final String seriesId;
@@ -728,6 +763,9 @@ class GuessMember {
   final String cover;
   /// Heat 是详情里的原始热度分（批量详情给了才填）。
   final int heat;
+  /// Category 是分类副标题（批量详情 secondary_infos 中 data_type=3
+  /// 的前两项以「·」连接，如「奇幻·系统」）；待上线成员常为空。
+  final String category;
 
   const GuessMember({
     this.seriesId = '',
@@ -735,6 +773,7 @@ class GuessMember {
     this.episodeCount = 0,
     this.cover = '',
     this.heat = 0,
+    this.category = '',
   });
 
   /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
@@ -744,6 +783,7 @@ class GuessMember {
         episodeCount: _asInt(j['episode_count']),
         cover: _asString(j['cover']),
         heat: _asInt(j['heat']),
+        category: _asString(j['category']),
       );
 
   /// 编码成与 Go SDK 相同的 JSON。
@@ -753,6 +793,7 @@ class GuessMember {
         'episode_count': episodeCount,
         'cover': cover,
         'heat': heat,
+        'category': category,
       };
 }
 
@@ -768,7 +809,12 @@ class GuessPost {
   /// FallbackCover 是同一张配图的未签名 bytedance 原图链接（datas[0].web_uri）：
   /// .heic 在真机上解不出来时兜底用，空表示没有。
   final String fallbackCover;
+  /// Images 是帖子全部配图，按 img-list 的 datas[] 原序；详情页轮播用。
+  /// 实测一篇帖子一个 img-list 素材、datas[] 1–12 张，尺寸在每项的
+  /// width/height（素材顶层恒为 0）。Cover/FallbackCover 即 Images[0]。
+  final List<GuessImage> images;
   /// Segments 是正文段落，按 skeleton 里的出现顺序：文字段与配图交错。
+  /// img-list 在此按 datas[] 展开成逐张 image 段，与 Images 同序。
   final List<GuessSegment> segments;
   /// Members 是帖子里的剧（series_card_id 批量换详情后），按帖子里的出现顺序。
   final List<GuessMember> members;
@@ -778,6 +824,7 @@ class GuessPost {
     this.title = '',
     this.cover = '',
     this.fallbackCover = '',
+    this.images = const [],
     this.segments = const [],
     this.members = const [],
   });
@@ -788,6 +835,7 @@ class GuessPost {
         title: _asString(j['title']),
         cover: _asString(j['cover']),
         fallbackCover: _asString(j['fallback_cover']),
+        images: _asList(j['images'], (e) => GuessImage.fromJson(_asMap(e))),
         segments: _asList(j['segments'], (e) => GuessSegment.fromJson(_asMap(e))),
         members: _asList(j['members'], (e) => GuessMember.fromJson(_asMap(e))),
       );
@@ -798,6 +846,7 @@ class GuessPost {
         'title': title,
         'cover': cover,
         'fallback_cover': fallbackCover,
+        'images': images.map((e) => e.toJson()).toList(),
         'segments': segments.map((e) => e.toJson()).toList(),
         'members': members.map((e) => e.toJson()).toList(),
       };
@@ -872,9 +921,10 @@ class GuessTextPart {
 }
 
 /// GuessYouLike 是详情页「猜你喜欢」区的一轮取回：plan（from=
-/// detail_page_recommend）取 506 格（507 短剧与 557 图文帖混排，
-/// 服务端按推荐位随机交错），首轮再 cell/change 按 related_book_id +
-/// 累积 filter_ids 拉 507 短剧出新；续拉只走 cell/change。Posts 只在
+/// detail_page_more_related + extra_params）取 506 格（507 短剧与
+/// 557 图文帖混排），首轮再 cell/change 按官方 offset/session 线程
+/// 拉一轮；续拉只走 cell/change 线程推进，has_more=false 即停。
+/// Posts 只在
 /// 首轮出现（plan 首屏的 557，整会话只拉一次，不重复请求）；Dramas
 /// 是首轮 plan 的 507（按原序在前）加本轮 cell/change 新出的 507。
 /// Order 是首轮混排顺序："d:<series_id>" 短剧、"p:<post_id>" 图文帖，

@@ -321,10 +321,13 @@ type Transport interface {
 | `GetAlbum` | `getAlbum(albumId)` | 加载一个合集（多季合集）及其各季 |
 | `RelatedWorks` | `relatedWorks(seriesId)` | 返回一部短剧的相关作品（详情页「相关短剧」区） |
 | `RelatedVideo` | `relatedVideo(bookId)` | 加载一部小说关联的改编短剧列表（小说→短剧方向）：GET /reading/reader/related_video/v1/，参数只有 book_id |
-| `GuessYouLike` | `guessYouLike(seriesId)` | 返回详情页「猜你喜欢」区：同一份 plan 响应（与 RelatedWorks 同款请求）里的 show_type=506 格 |
+| `GuessYouLike` | `guessYouLike(seriesId)` | 返回详情页「猜你喜欢」区的一轮内容（官方线程，2026-12-08 静态反编译 classes19/20 后探针复核） |
+| `ResetGuessYouLike` | `resetGuessYouLike()` | 清掉 GuessYouLike 的分页会话（cell_id + 已见 series_id） |
 | `Upcoming` | `upcoming(cursor)` | 加载预告榜的一页：同一 subscribe/list 接口的 tab_type 2 面板，返回远期已宣布作品（数周至数月后上线），条目形状与上新日历相同（Online 恒 false，Heat 是「N万人预约」，Note 是「预计X上线」文案，PublishAt 多数有确切时刻、少数只有月份时为零值） |
 | `CellChangeRaw` | 探针 helper，不进绑定 | 是猜你喜欢 557 展开的探针 helper：GET bookmall/cell/change/v74532/?cell_id=…&plan_id=…（两个 id 来自 557 子 cell 的 cell_url），返回原始响应字节 |
 | `PlanRelatedRaw` | 探针 helper，不进绑定 | 返回 RelatedWorks 同款 plan 请求的原始响应体，供探针检查 video_data 条目里除已映射字段外是否还带有家族标识（如合集 id、小说 id） |
+| `PlanFromRaw` | 探针 helper，不进绑定 | 返回指定 from 的 plan 请求原始响应体，供探针核对不同 from 下 506 格的 cell_id 是否相同 |
+| `CellChangeGuessRaw` | 探针 helper，不进绑定 | 是猜你喜欢新流（detail_page_recommend 506 格）的探针 helper：GET bookmall/cell/change/v74532/?cell_id=… &offset=0&related_book_id=…&filter_ids=…&session_id=…（filter_ids 为空时照传空值，session_id 为空时不传；不带 plan_id，按文档参数） |
 
 ### 榜单与分类
 

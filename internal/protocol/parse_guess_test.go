@@ -167,9 +167,10 @@ func TestParsePlanGuessCellID(t *testing.T) {
 	}
 }
 
-// TestParseCellChangeDramas：cell/change 新流的 507 解析——
+// TestParseCellChangeDramas：cell/change 官方线程的 507 解析——
 // data.cell_view.cell_data[] 里 show_type=507 的 video_data；去重、
-// 跳过空 id；非 507 子格忽略；has_more/next_offset 不可信，不解析。
+// 跳过空 id；非 507 子格忽略；分页线程 has_more/next_offset/
+// session_id 一并带出。
 func TestParseCellChangeDramas(t *testing.T) {
 	raw := []byte(`{"code":0,"data":{"cell_view":{"cell_data":[
 		{"show_type":507,"video_data":[
@@ -181,8 +182,9 @@ func TestParseCellChangeDramas(t *testing.T) {
 			{"series_id":"222","title":"剧B","cover":"https://x/2.heic","rec_text":"50万热度","score":7.5,"episode_cnt":0,"category_schema":"","content_type":1007,"vertical":false}
 		]},
 		{"show_type":504,"video_data":[]}
-	]},"has_more":true,"next_offset":9}}`)
-	dramas, err := ParseCellChangeDramas(raw)
+	]},"has_more":true,"next_offset":9,"session_id":"s1"}}`)
+	page, err := ParseCellChangeGuessPage(raw)
+	dramas := page.Dramas
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,6 +197,9 @@ func TestParseCellChangeDramas(t *testing.T) {
 	if dramas[1].Title != "剧B" || dramas[1].Score != "7.5" || !dramas[1].Upcoming {
 		t.Errorf("drama[1] = %+v, want 剧B score 7.5 upcoming", dramas[1])
 	}
+	if !page.HasMore || page.NextOffset != 9 || page.SessionID != "s1" {
+		t.Errorf("page thread = hasMore %v nextOffset %d session %q, want true/9/s1", page.HasMore, page.NextOffset, page.SessionID)
+	}
 }
 
 // TestParsePlanGuessMixed：plan 506 格按 cell_data 原序混排——
@@ -203,9 +208,9 @@ func TestParseCellChangeDramas(t *testing.T) {
 // post_type 非 22 的跳过；同 id 去重（留第一次）；标题与封面以
 // post_data 直出字段为准（不是 skeleton 里的 h1）。
 func TestParsePlanGuessMixed(t *testing.T) {
-	raw := []byte(`{"code":0,"data":[{"show_type":506,"cell_id_str":"6975711477277655048","cell_data":[
+	raw := []byte(`{"code":0,"session_id":"plan-session","next_offset":0,"data":[{"show_type":506,"cell_id_str":"6975711477277655048","has_more":true,"next_offset":6,"cell_data":[
 		{"show_type":557,"post_data":[
-			{"post_id":7716695187505840664,"post_type":22,"title":"废土第三季｜资源博弈","cover_url":"https://x/cover.heic","content":"{\"materials\":[{\"type\":\"img-list\",\"data\":{\"web_url\":\"https://x/img.heic\",\"datas\":[{\"web_uri\":\"tos-cn-x/img\",\"web_url\":\"https://x/img.heic\"}]}},{\"type\":\"series_card_id\",\"data\":{\"series_card_id\":\"7714349585551854654\"}}],\"skeleton\":{\"data\":\"<cc_material_0 data-type=\\\"img-list\\\" /><h1>另一个标题</h1><p>正文一段</p><cc_material_1 data-type=\\\"series_card_id\\\" />\"}}"}
+			{"post_id":7716695187505840664,"post_type":22,"title":"废土第三季｜资源博弈","cover_url":"https://x/cover.heic","content":"{\"materials\":[{\"type\":\"img-list\",\"data\":{\"web_url\":\"https://x/img.heic\",\"datas\":[{\"web_uri\":\"tos-cn-x/img\",\"web_url\":\"https://x/img.heic\",\"width\":1344,\"height\":1792},{\"web_uri\":\"tos-cn-x/img2\",\"web_url\":\"https://x/img2.heic\",\"width\":270,\"height\":360},{\"web_uri\":\"tos-cn-x/img3\",\"web_url\":\"https://x/img3.heic\",\"width\":200,\"height\":286}]}},{\"type\":\"series_card_id\",\"data\":{\"series_card_id\":\"7714349585551854654\"}}],\"skeleton\":{\"data\":\"<cc_material_0 data-type=\\\"img-list\\\" /><h1>另一个标题</h1><p>正文一段</p><cc_material_1 data-type=\\\"series_card_id\\\" />\"}}"}
 		]},
 		{"show_type":507,"video_data":[
 			{"series_id":"7712483604969835545","title":"皇帝城第二季","cover":"https://x/1.heic","rec_text":"5534万热度","score":"8.2","episode_cnt":254,"category_schema":"[{\"name\":\"奇幻\"}]","content_type":1004,"vertical":false}
@@ -226,6 +231,9 @@ func TestParsePlanGuessMixed(t *testing.T) {
 	}
 	if mixed.CellID != "6975711477277655048" {
 		t.Errorf("cell id = %q, want 6975711477277655048", mixed.CellID)
+	}
+	if mixed.SessionID != "plan-session" || mixed.NextOffset != 0 || !mixed.HasMore {
+		t.Errorf("mixed thread = session %q nextOffset %d hasMore %v, want plan-session/0/true (top next_offset, cell has_more)", mixed.SessionID, mixed.NextOffset, mixed.HasMore)
 	}
 	if len(mixed.Dramas) != 1 {
 		t.Fatalf("got %d dramas, want 1 (dedupe)", len(mixed.Dramas))
@@ -258,17 +266,41 @@ func TestParsePlanGuessMixed(t *testing.T) {
 	if len(post.Members) != 1 || post.Members[0].SeriesID != "7714349585551854654" {
 		t.Errorf("post members = %+v, want [7714349585551854654]", post.Members)
 	}
-	var hasText, hasImage bool
+	var hasText bool
+	imageSegs := 0
 	for _, s := range post.Segments {
 		if s.Kind == "text" {
 			hasText = true
 		}
 		if s.Kind == "image" {
-			hasImage = true
+			imageSegs++
 		}
 	}
-	if !hasText || !hasImage {
-		t.Errorf("post segments = %+v, want text + image", post.Segments)
+	if !hasText || imageSegs != 3 {
+		t.Errorf("post segments = %+v, want text + 3 image segments (datas[] fully expanded)", post.Segments)
+	}
+	// Images 是 datas[] 全量展开（旧实现只取 datas[0] 且读顶层
+	// 0x0 尺寸）：张数、原序、每张尺寸都要对。
+	if len(post.Images) != 3 {
+		t.Fatalf("post images = %+v, want 3", post.Images)
+	}
+	wantImages := []struct {
+		url string
+		w   int
+		h   int
+	}{
+		{"https://x/img.heic", 1344, 1792},
+		{"https://x/img2.heic", 270, 360},
+		{"https://x/img3.heic", 200, 286},
+	}
+	for i, want := range wantImages {
+		img := post.Images[i]
+		if img.URL != want.url || img.Width != want.w || img.Height != want.h {
+			t.Errorf("post.Images[%d] = %+v, want %s %dx%d", i, img, want.url, want.w, want.h)
+		}
+	}
+	if post.Images[1].FallbackURL != "tos-cn-x/img2" {
+		t.Errorf("post.Images[1].FallbackURL = %q, want tos-cn-x/img2", post.Images[1].FallbackURL)
 	}
 	// 无 506 格：空结果、不报错。
 	empty, err := ParsePlanGuessMixed([]byte(`{"code":0,"data":[{"show_type":547,"cell_data":[]}]}`))

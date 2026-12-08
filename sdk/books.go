@@ -183,9 +183,28 @@ func (c *Client) CellChangeRaw(ctx context.Context, cellID, planID string) ([]by
 	})
 }
 
+// guessPlanExtra / guessCellExtra 是官方详情页猜你喜欢的
+// extra_params（静态反编译 classes19/20，2026-12-08）：plan 侧
+// BaseSeriesDetailFragment.wi()+tk() 在新版详情页放
+// with_other_genre+show_double_col；续拉侧 zr3.f0.D 在
+// t()=false 分支（普通详情页 scene、enableRecommend2Row 默认关）
+// 放 show_double_col+with_other_genre。探针
+// probe-guess-official.txt：带上后废土 60 部耗尽、灵葫 20 轮
+// 118 部仍 has_more；不带 cell extra 时废土 13 部即
+// has_more=false。
+const (
+	guessPlanExtra = `{"with_other_genre":"1","show_double_col":"1"}`
+	guessCellExtra = `{"show_double_col":"1","with_other_genre":"1"}`
+)
+
 // planFromRaw 是 plan v74532 的原始 GET（from 参数化），供 PlanFromRaw
-// 与 GuessYouLike 共用。
+// 与 GuessYouLike 共用。extraParams 非空时补官方 wi() 的
+// session_uuid 与 extra_params。
 func (c *Client) planFromRaw(ctx context.Context, p *DeviceProfile, seriesID, from string) ([]byte, error) {
+	return c.planFromRawExtra(ctx, p, seriesID, from, "")
+}
+
+func (c *Client) planFromRawExtra(ctx context.Context, p *DeviceProfile, seriesID, from, extraParams string) ([]byte, error) {
 	pairs := append(protocol.DeviceQueryPairs(c.identity(p)),
 		[2]string{"book_id", seriesID},
 		[2]string{"from", from},
@@ -204,6 +223,12 @@ func (c *Client) planFromRaw(ctx context.Context, p *DeviceProfile, seriesID, fr
 		[2]string{"is_horizontal_screen", "false"},
 		[2]string{"reader_single_col_from_ip_strategy", "false"},
 	)
+	if extraParams != "" {
+		pairs = append(pairs,
+			[2]string{"session_uuid", randomUUID()},
+			[2]string{"extra_params", extraParams},
+		)
+	}
 	ticket := c.clock().UnixMilli()
 	rawQuery, headers := sign.SignGET(pairs, ticket, p.DeviceID, protocol.VersionName, nil)
 	raw, _, err := c.doRaw(ctx, "GET", c.apiOrigin+"/reading/bookapi/plan/v74532/?"+rawQuery, anonymousHeaders(c, p, ticket, headers), nil)
@@ -231,15 +256,19 @@ func (c *Client) PlanFromRaw(ctx context.Context, seriesID, from string) ([]byte
 // cellChangeGuessRaw 是 cell/change v74532 的原始 GET（猜你喜欢新流），
 // 供 CellChangeGuessRaw 与 GuessYouLike 共用：cell_id + offset=0 +
 // related_book_id + filter_ids（已见 series_id 逗号拼接，空时照传
-// 空值）。不带 plan_id、session_id（recommend 的 plan 响应里没有
-// session_id，探针证实不传也能跑）。
-func (c *Client) cellChangeGuessRaw(ctx context.Context, p *DeviceProfile, cellID, relatedBookID string, filterIDs []string) ([]byte, error) {
+// 空值）+ session_id（非空时带上；首轮来自 plan 顶层、续拉来自
+// 上一轮 cell/change 的 data.session_id，与官方客户端一致）。
+// 不带 plan_id。
+func (c *Client) cellChangeGuessRaw(ctx context.Context, p *DeviceProfile, cellID, relatedBookID string, filterIDs []string, sessionID string) ([]byte, error) {
 	pairs := append(protocol.DeviceQueryPairs(c.identity(p)),
 		[2]string{"cell_id", cellID},
 		[2]string{"offset", "0"},
 		[2]string{"related_book_id", relatedBookID},
 		[2]string{"filter_ids", strings.Join(filterIDs, ",")},
 	)
+	if sessionID != "" {
+		pairs = append(pairs, [2]string{"session_id", sessionID})
+	}
 	ticket := c.clock().UnixMilli()
 	rawQuery, headers := sign.SignGET(pairs, ticket, p.DeviceID, protocol.VersionName, nil)
 	raw, _, err := c.doRaw(ctx, "GET", c.apiOrigin+protocol.PathCellChange+"74532/?"+rawQuery, anonymousHeaders(c, p, ticket, headers), nil)
@@ -263,23 +292,99 @@ func (c *Client) CellChangeGuessRaw(ctx context.Context, cellID, relatedBookID s
 		if err != nil {
 			return nil, err
 		}
-		pairs := append(protocol.DeviceQueryPairs(c.identity(p)),
-			[2]string{"cell_id", cellID},
-			[2]string{"offset", "0"},
-			[2]string{"related_book_id", relatedBookID},
-			[2]string{"filter_ids", strings.Join(filterIDs, ",")},
-		)
-		if sessionID != "" {
-			pairs = append(pairs, [2]string{"session_id", sessionID})
+		return c.cellChangeGuessRaw(ctx, p, cellID, relatedBookID, filterIDs, sessionID)
+	})
+}
+
+// PlanGuessOfficialRaw 是官方详情页 plan 的探针 helper：在
+// planFromRaw 的参数上补 session_uuid 与 extra_params（官方
+// BaseSeriesDetailFragment.wi() 带 sessionUuid，tk() 在新版详情页
+// extra_params 里放 with_other_genre/show_double_col）。from 与
+// extraParams 由探针传入，便于对照 detail_page_recommend 与
+// detail_page_more_related。不是给 App 用的常驻接口。
+func (c *Client) PlanGuessOfficialRaw(ctx context.Context, seriesID, from, extraParams string) ([]byte, error) {
+	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]byte, error) {
+		if !validID(seriesID) {
+			return nil, fmt.Errorf("invalid series ID %q", seriesID)
 		}
-		ticket := c.clock().UnixMilli()
-		rawQuery, headers := sign.SignGET(pairs, ticket, p.DeviceID, protocol.VersionName, nil)
-		raw, _, err := c.doRaw(ctx, "GET", c.apiOrigin+protocol.PathCellChange+"74532/?"+rawQuery, anonymousHeaders(c, p, ticket, headers), nil)
+		p, err := c.ensureSearchGuest(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return raw, nil
+		return c.planFromRawExtra(ctx, p, seriesID, from, extraParams)
 	})
+}
+
+// CellChangeGuessOfficialRaw 是官方猜你喜欢续拉（zr3.f0.D）的探针
+// helper：offset/session_id 由上一轮响应线程传递，limit=10、
+// client_req_type=2（LoadMore）、related_book_id、screen_width_px、
+// 每轮新 session_uuid；官方不带 filter_ids，filterIDs 为 nil 时
+// 不传，非 nil 时照传（探针对照用）。extraParams 为空时不传。
+// 不是给 App 用的常驻接口。
+func (c *Client) CellChangeGuessOfficialRaw(ctx context.Context, cellID string, offset int64, sessionID, relatedBookID, extraParams string, filterIDs []string) ([]byte, error) {
+	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]byte, error) {
+		if cellID == "" {
+			return nil, fmt.Errorf("empty cell ID")
+		}
+		p, err := c.ensureSearchGuest(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return c.cellChangeGuessOfficialRaw(ctx, p, cellID, offset, sessionID, relatedBookID, extraParams, filterIDs)
+	})
+}
+
+// cellChangeGuessOfficialRaw 是官方续拉请求本体（zr3.f0.D），
+// GuessYouLike 生产路径与探针 helper 共用。filterIDs 仅探针对照
+// 用，生产路径传 nil（官方不带 filter_ids）。
+func (c *Client) cellChangeGuessOfficialRaw(ctx context.Context, p *DeviceProfile, cellID string, offset int64, sessionID, relatedBookID, extraParams string, filterIDs []string) ([]byte, error) {
+	pairs := append(protocol.DeviceQueryPairs(c.identity(p)),
+		[2]string{"cell_id", cellID},
+		[2]string{"offset", strconv.FormatInt(offset, 10)},
+		[2]string{"limit", "10"},
+		[2]string{"client_req_type", "2"},
+		[2]string{"screen_width_px", "1080"},
+		[2]string{"session_uuid", randomUUID()},
+		[2]string{"related_book_id", relatedBookID},
+	)
+	if sessionID != "" {
+		pairs = append(pairs, [2]string{"session_id", sessionID})
+	}
+	if extraParams != "" {
+		pairs = append(pairs, [2]string{"extra_params", extraParams})
+	}
+	if filterIDs != nil {
+		pairs = append(pairs, [2]string{"filter_ids", strings.Join(filterIDs, ",")})
+	}
+	ticket := c.clock().UnixMilli()
+	rawQuery, headers := sign.SignGET(pairs, ticket, p.DeviceID, protocol.VersionName, nil)
+	raw, _, err := c.doRaw(ctx, "GET", c.apiOrigin+protocol.PathCellChange+"74532/?"+rawQuery, anonymousHeaders(c, p, ticket, headers), nil)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// memberCategory 取成员剧卡副标题的分类：批量详情
+// secondary_infos 里 data_type=3（InfoCategory）的前两项以「·」
+// 连接（官方剧卡「奇幻·系统」式）。探针 probe-member-category.txt：
+// 12 部真实成员 11 部各有 3 项分类、待上线成员无分类；
+// Series.Category/Tags 在批量详情里恒空，分类只在 Rows 里。
+// GuessYouLike 本就批量解析成员，零额外请求。
+func memberCategory(s *model.Series) string {
+	var names []string
+	for _, row := range s.Rows {
+		if row.Kind != model.InfoCategory {
+			continue
+		}
+		if t := strings.TrimSpace(row.Text); t != "" {
+			names = append(names, t)
+			if len(names) == 2 {
+				break
+			}
+		}
+	}
+	return strings.Join(names, "·")
 }
 
 // guessYouLikeTimeout 是 GuessYouLike 一次调用的总预算：一次续拉 =
@@ -293,38 +398,60 @@ func (c *Client) CellChangeGuessRaw(ctx context.Context, cellID, relatedBookID s
 // 在途请求，超时后整条调用返回错误，不留挂起的协程。
 const guessYouLikeTimeout = 30 * time.Second
 
-// guessSession 是 GuessYouLike 的分页会话：同一部剧的连续调用共享
-// cell_id 与已见 series_id（filter_ids 靠它累积出新）；切到别的剧
-// 即重开会话。只在 Client.guessMu 保护下读写；App 侧的 sdk 是进程
-// 内单例（HongguoApp.sdk），会话在详情页的多次续拉之间保持。
+// guessSession 是 GuessYouLike 的分页会话（官方 zr3.f0 同款线程）：
+// 同一部剧的连续调用共享 cell_id、服务端 session_id、next_offset
+// 与 has_more；切到别的剧即重开会话。seen 只作本地去重（官方不
+// 带 filter_ids，出新靠 offset/session 线程 + extra_params）。
+// 会话绑定建立时的设备代际与身份：手机身份被拒后
+// withFreshDevice/其它调用会换新身份，旧 cell/session/offset 在
+// 新身份下续拉可能只回重复批，故身份一变就重走 plan 建新会话。
+// 只在 Client.guessMu 保护下读写；App 侧的 sdk 是进程内单例
+// （HongguoApp.sdk），会话在详情页的多次续拉之间保持。
 type guessSession struct {
-	seriesID string
-	cellID   string
-	seen     map[string]bool
-	seenList []string
+	seriesID    string
+	cellID      string
+	sessionID   string
+	offset      int64
+	hasMore     bool
+	gen         uint64
+	identityKey string
+	seen        map[string]bool
 }
 
-// GuessYouLike 返回详情页「猜你喜欢」区的一轮内容（新流，
-// 2026-12-08 按用户文档改；2026-12-08 557 图文帖加回，混排）。
-// 首轮：plan（from=detail_page_recommend）取 506 格——507 短剧与
-// 557 图文帖按服务端原序混排（探针 probe-guess-posts.txt：废土首屏
-// 6 剧 + 3 帖）；再 cell/change（related_book_id=当前剧、filter_ids=
-// 首屏已见的 507 id）拉一轮新剧。续拉：复用会话的 cell_id，
-// filter_ids 带上此前所有已见 id，服务端持续出新；帖子只在首轮
-// 出现（cell/change 只回 507，557 只在 plan 首屏，整会话只拉一次）。
-// 只返回本轮新出的内容（服务端已按 filter_ids 排除，SDK 再按 seen
-// 拦一道）；池子耗尽时服务端反复回同一批，本函数返回空列表（不报错），
-// 调用方按连续 0 新判耗尽。507 短剧直出（剧名、热度文案、评分、集数、
+// GuessYouLike 返回详情页「猜你喜欢」区的一轮内容（官方线程，
+// 2026-12-08 静态反编译 classes19/20 后探针复核）。首轮：plan
+// （from=detail_page_more_related、scene=10、session_uuid、
+// extra_params=with_other_genre+show_double_col）取 506 格——507
+// 短剧与 557 图文帖按服务端原序混排；再 cell/change 拉第一轮
+// （offset=plan 顶层 next_offset、session_id=plan 顶层、
+// limit=10、client_req_type=2、related_book_id=当前剧、
+// extra_params=show_double_col+with_other_genre、无 filter_ids；
+// 首轮常与 plan 同批，本地 seen 拦掉）。续拉：offset/session_id
+// 按上一轮 cell/change 的 next_offset/session_id 线程推进，
+// has_more=false 即停（不换新 session、不重走 plan），后续调用
+// 直接返回空列表。帖子只在首轮取一次（续拉回的 557 忽略）。
+// 探针 probe-guess-official.txt：废土 plan 6 部 + 续拉每轮 6 部，
+// offset 到 60 has_more=false，共 60 部；灵葫 20 轮 118 部仍
+// has_more。旧流（recommend + offset=0 + filter_ids）废土只有
+// 13–19 部。只返回本轮新出的内容（SDK 按 seen 拦一道）。507
+// 短剧直出（剧名、热度文案、评分、集数、
 // 标签、.heic 封面），另附批量详情的 JPEG 封面作 .heic 解码失败时的
 // 兜底；557 帖子标题/封面直出、正文按 skeleton 顺序、成员剧
 // （series_card_id）批量换详情补标题/集数/封面（best-effort，失败
 // 不影响主结果）。相关短剧（547）不受影响，仍走 RelatedWorks 的
-// more_related plan。失败（plan/cell 换失败、无 506 格）返回 nil +
-// err，不推进会话，App 的 2 秒重试会原样重发同一轮，不丢、不跳。
-// 推荐位每次轮换，不缓存；作者/点赞数/评论数接口里没有，不返回。
-// 会话推进只在整轮成功后发生，且推进后不再有网络调用——
-// withFreshDevice 只在设备类错误时重调整条闭包，重调发生在推进
-// 之前（plan/cell 换失败），故重试不会让已记入的内容丢出 feed。
+// more_related plan。失败语义：plan 失败返回 nil + err、不推进
+// 会话；首轮 cell/change 失败但 plan 已有短剧/帖子时，先把 plan
+// 首批返回并建会话（seen 只记 plan 短剧），续拉再重试 cell/change
+// ——否则 plan 明明成功、用户却整区空白。首轮 plan 为空且
+// cell/change 失败、或续拉 cell/change 失败，返回 nil + err 且不
+// 推进会话，App 的重试原样重发同一轮，不丢、不跳。设备类错误
+// 仍由 withFreshDevice 换身份重调整条闭包；重调时会话因身份代际
+// 变化判为 fresh，重走 plan，而不是拿旧 cell/filter 在新身份下
+// 续拉。推荐位每次轮换，不缓存；作者/点赞数/评论数接口里没有，
+// 不返回。
+// 会话推进只在本轮内容确定后发生（首轮含 plan-only 降级），且
+// 推进后不再有网络调用——withFreshDevice 只在设备类错误时重调整
+// 条闭包，重调发生在推进之前，故重试不会让已记入的内容丢出 feed。
 // 并发调用切走了会话（另一部剧的详情页正在拉）时本批作废，返回
 // 空列表、不记入：App 侧去重 + 0 新 streak 会兜住。
 func (c *Client) GuessYouLike(ctx context.Context, seriesID string) (*model.GuessYouLike, error) {
@@ -338,22 +465,35 @@ func (c *Client) GuessYouLike(ctx context.Context, seriesID string) (*model.Gues
 		if err != nil {
 			return nil, err
 		}
-		// 会话：同剧续拉复用 cell_id + filter_ids；切剧或首次调用
-		// 先 plan 拿 506 格的混排与 cell_id。
+		gen := c.resetter.generation()
+		identityKey := p.DeviceID + "/" + p.InstallID
+		// 会话：同剧、同身份续拉复用 cell_id + session_id +
+		// offset/has_more 线程；切剧、首次调用或身份已轮换时先
+		// plan 拿 506 格的混排与 cell_id 重开会话。
 		c.guessMu.Lock()
-		fresh := c.guessSession == nil || c.guessSession.seriesID != seriesID
+		fresh := c.guessSession == nil || c.guessSession.seriesID != seriesID ||
+			c.guessSession.gen != gen || c.guessSession.identityKey != identityKey
 		var cellID string
-		var filterIDs []string
+		var sessionID string
+		var offset int64
+		hasMore := true
 		if !fresh {
 			cellID = c.guessSession.cellID
-			filterIDs = append([]string(nil), c.guessSession.seenList...)
+			sessionID = c.guessSession.sessionID
+			offset = c.guessSession.offset
+			hasMore = c.guessSession.hasMore
 		}
 		c.guessMu.Unlock()
+		if !fresh && !hasMore {
+			// 官方 has_more=false 即停：不换新 session、不重走
+			// plan。App 的 0 新 streak/冷却会兜住骨架。
+			return &model.GuessYouLike{}, nil
+		}
 		var planDramas []model.GuessDrama
 		var planPosts []model.GuessPost
 		var planOrder []string
 		if fresh {
-			raw, err := c.planFromRaw(ctx, p, seriesID, "detail_page_recommend")
+			raw, err := c.planFromRawExtra(ctx, p, seriesID, "detail_page_more_related", guessPlanExtra)
 			if err != nil {
 				return nil, err
 			}
@@ -365,27 +505,34 @@ func (c *Client) GuessYouLike(ctx context.Context, seriesID string) (*model.Gues
 				return nil, fmt.Errorf("guess: no 506 cell in plan response")
 			}
 			cellID = mixed.CellID
+			sessionID = mixed.SessionID
+			offset = mixed.NextOffset
+			hasMore = mixed.HasMore
 			planDramas = mixed.Dramas
 			planPosts = mixed.Posts
 			planOrder = mixed.Order
-			// 首屏的 507 已在眼前：cell/change 首轮就用它们当
-			// filter_ids，只出新剧，不把同一批再回一遍（探针
-			// probe-guess-posts.txt：filter=[] 时 cc 首轮 9 条里
-			// 6 条与 plan 重合；带上 filter 后 0 重合）。
-			for _, d := range planDramas {
-				if d.SeriesID != "" {
-					filterIDs = append(filterIDs, d.SeriesID)
+		}
+		var dramas []model.GuessDrama
+		var ccPage protocol.CellChangeGuessPage
+		var ccErr error
+		ccDone := false
+		if hasMore {
+			var ccRaw []byte
+			ccRaw, ccErr = c.cellChangeGuessOfficialRaw(ctx, p, cellID, offset, sessionID, seriesID, guessCellExtra, nil)
+			if ccErr == nil {
+				ccPage, ccErr = protocol.ParseCellChangeGuessPage(ccRaw)
+				if ccErr == nil {
+					dramas = ccPage.Dramas
+					ccDone = true
 				}
 			}
 		}
-		ccRaw, err := c.cellChangeGuessRaw(ctx, p, cellID, seriesID, filterIDs)
-		if err != nil {
-			return nil, err
+		if ccErr != nil && (!fresh || (len(planDramas) == 0 && len(planPosts) == 0)) {
+			return nil, ccErr
 		}
-		dramas, err := protocol.ParseCellChangeDramas(ccRaw)
-		if err != nil {
-			return nil, err
-		}
+		// 首轮 ccErr != nil 但 plan 有内容：降级返回 plan 首批并在
+		// 下面建会话，续拉再重试 cell/change（设备类错误届时由
+		// withFreshDevice 换身份、会话随身份重开）。
 		// .heic 兜底与帖子成员补全：首屏 507 + 本轮 507 + 帖子成员
 		// 一次批量详情取 JPEG 封面/标题/集数，失败不影响主结果。
 		batchIDs := make([]string, 0, len(planDramas)+len(dramas))
@@ -432,6 +579,7 @@ func (c *Client) GuessYouLike(ctx context.Context, seriesID string) (*model.Gues
 							planPosts[i].Members[j].EpisodeCount = s.EpisodeCount
 							planPosts[i].Members[j].Cover = s.CoverURL
 							planPosts[i].Members[j].Heat = s.Heat
+							planPosts[i].Members[j].Category = memberCategory(s)
 						}
 					}
 					// 批量成功才剔掉没解析出来的成员（标题仍为空）：这种
@@ -451,28 +599,49 @@ func (c *Client) GuessYouLike(ctx context.Context, seriesID string) (*model.Gues
 		c.guessMu.Lock()
 		defer c.guessMu.Unlock()
 		sess := c.guessSession
+		created := false
 		if fresh {
-			// 整轮成功后才建会话：plan/cell 任一失败都还没建，
-			// 重试重走 plan（可能轮换到另一批混排），不丢、不跳。
-			// 并发调用已建了同剧会话时复用它（首屏内容仍按本轮
-			// 的 plan 结果返回，去重在下面拦）。
-			if sess == nil || sess.seriesID != seriesID {
-				sess = &guessSession{seriesID: seriesID, cellID: cellID, seen: map[string]bool{}}
+			// 本轮内容确定后才建会话：plan 失败还没建，重试重走
+			// plan（可能轮换到另一批混排），不丢、不跳。并发调用
+			// 已建了同剧、同身份会话时复用它（首屏内容仍按本轮
+			// 的 plan 结果返回，去重在下面拦）；身份不同则整会话
+			// 替换，旧线程不带进新身份。首轮 cc 失败降级时会话
+			// 线程停在 plan 的 offset/session/has_more，续拉原样
+			// 重试同一轮。
+			if sess == nil || sess.seriesID != seriesID || sess.gen != gen || sess.identityKey != identityKey {
+				sess = &guessSession{
+					seriesID: seriesID, cellID: cellID, sessionID: sessionID,
+					offset: offset, hasMore: hasMore,
+					gen: gen, identityKey: identityKey, seen: map[string]bool{},
+				}
 				c.guessSession = sess
+				created = true
+			} else if sess.sessionID == "" {
+				sess.sessionID = sessionID
 			}
 		}
-		if sess == nil || sess.seriesID != seriesID || sess.cellID != cellID {
+		if sess == nil || sess.seriesID != seriesID || sess.cellID != cellID ||
+			sess.gen != gen || sess.identityKey != identityKey {
 			return &model.GuessYouLike{}, nil
 		}
-		// 先记首屏的 507，再记本轮 cell/change 的 507：seen 决定
-		// 下一轮的 filter_ids；两处都按 seen 拦一道。
+		if ccDone && (!fresh || created) {
+			// 官方线程写回：下一轮 offset/session_id 照带，
+			// has_more=false 后停拉。并发复用会话时不回退它的
+			// 线程（本轮内容仍按 seen 去重返回）。
+			sess.offset = ccPage.NextOffset
+			sess.hasMore = ccPage.HasMore
+			if ccPage.SessionID != "" {
+				sess.sessionID = ccPage.SessionID
+			}
+		}
+		// 先记首屏的 507，再记本轮 cell/change 的 507；两处都按
+		// seen 拦一道（首轮 cc 常与 plan 同批）。
 		var newPlanDramas []model.GuessDrama
 		for _, d := range planDramas {
 			if d.SeriesID == "" || sess.seen[d.SeriesID] {
 				continue
 			}
 			sess.seen[d.SeriesID] = true
-			sess.seenList = append(sess.seenList, d.SeriesID)
 			newPlanDramas = append(newPlanDramas, d)
 		}
 		var newCCDramas []model.GuessDrama
@@ -481,7 +650,6 @@ func (c *Client) GuessYouLike(ctx context.Context, seriesID string) (*model.Gues
 				continue
 			}
 			sess.seen[d.SeriesID] = true
-			sess.seenList = append(sess.seenList, d.SeriesID)
 			newCCDramas = append(newCCDramas, d)
 		}
 		// 首轮混排顺序只保留本轮实际返回的条目（并发调用已把某条

@@ -633,6 +633,38 @@ data class GuessDrama(
     }
 }
 
+/** GuessImage 是图文帖的一张配图（img-list 的 datas[] 一项）。 */
+data class GuessImage(
+    /** URL 是配图地址（datas[].web_url，签名的 .heic）。 */
+    val url: String = "",
+    /**
+     * FallbackURL 是同一张图的 datas[].web_uri（未签名 TOS 对象键），
+     * .heic 解不出来时兜底用，空表示没有。
+     */
+    val fallbackUrl: String = "",
+    /** Width/Height 是原图尺寸（datas[].width/height，接口给了才填）。 */
+    val width: Int = 0,
+    val height: Int = 0,
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("url", url)
+        put("fallback_url", fallbackUrl)
+        put("width", width)
+        put("height", height)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): GuessImage = GuessImage(
+            url = o.opt("url").asString(),
+            fallbackUrl = o.opt("fallback_url").asString(),
+            width = o.opt("width").asInt(),
+            height = o.opt("height").asInt(),
+        )
+    }
+}
+
 /** GuessMember 是帖子里的一部剧。 */
 data class GuessMember(
     val seriesId: String = "",
@@ -643,6 +675,11 @@ data class GuessMember(
     val cover: String = "",
     /** Heat 是详情里的原始热度分（批量详情给了才填）。 */
     val heat: Long = 0L,
+    /**
+     * Category 是分类副标题（批量详情 secondary_infos 中 data_type=3
+     * 的前两项以「·」连接，如「奇幻·系统」）；待上线成员常为空。
+     */
+    val category: String = "",
 ) {
     /** 编码成与 Go SDK 相同的 JSON。 */
     fun toJson(): JSONObject = JSONObject().apply {
@@ -651,6 +688,7 @@ data class GuessMember(
         put("episode_count", episodeCount)
         put("cover", cover)
         put("heat", heat)
+        put("category", category)
     }
 
     companion object {
@@ -661,6 +699,7 @@ data class GuessMember(
             episodeCount = o.opt("episode_count").asInt(),
             cover = o.opt("cover").asString(),
             heat = o.opt("heat").asLong(),
+            category = o.opt("category").asString(),
         )
     }
 }
@@ -681,7 +720,16 @@ data class GuessPost(
      * .heic 在真机上解不出来时兜底用，空表示没有。
      */
     val fallbackCover: String = "",
-    /** Segments 是正文段落，按 skeleton 里的出现顺序：文字段与配图交错。 */
+    /**
+     * Images 是帖子全部配图，按 img-list 的 datas[] 原序；详情页轮播用。
+     * 实测一篇帖子一个 img-list 素材、datas[] 1–12 张，尺寸在每项的
+     * width/height（素材顶层恒为 0）。Cover/FallbackCover 即 Images[0]。
+     */
+    val images: List<GuessImage> = emptyList(),
+    /**
+     * Segments 是正文段落，按 skeleton 里的出现顺序：文字段与配图交错。
+     * img-list 在此按 datas[] 展开成逐张 image 段，与 Images 同序。
+     */
     val segments: List<GuessSegment> = emptyList(),
     /** Members 是帖子里的剧（series_card_id 批量换详情后），按帖子里的出现顺序。 */
     val members: List<GuessMember> = emptyList(),
@@ -692,6 +740,7 @@ data class GuessPost(
         put("title", title)
         put("cover", cover)
         put("fallback_cover", fallbackCover)
+        put("images", JSONArray(images.map { it.toJson() }))
         put("segments", JSONArray(segments.map { it.toJson() }))
         put("members", JSONArray(members.map { it.toJson() }))
     }
@@ -703,6 +752,7 @@ data class GuessPost(
             title = o.opt("title").asString(),
             cover = o.opt("cover").asString(),
             fallbackCover = o.opt("fallback_cover").asString(),
+            images = o.opt("images").asList { GuessImage.fromJson(it.asObject()) },
             segments = o.opt("segments").asList { GuessSegment.fromJson(it.asObject()) },
             members = o.opt("members").asList { GuessMember.fromJson(it.asObject()) },
         )
@@ -771,9 +821,10 @@ data class GuessTextPart(
 
 /**
  * GuessYouLike 是详情页「猜你喜欢」区的一轮取回：plan（from=
- * detail_page_recommend）取 506 格（507 短剧与 557 图文帖混排，
- * 服务端按推荐位随机交错），首轮再 cell/change 按 related_book_id +
- * 累积 filter_ids 拉 507 短剧出新；续拉只走 cell/change。Posts 只在
+ * detail_page_more_related + extra_params）取 506 格（507 短剧与
+ * 557 图文帖混排），首轮再 cell/change 按官方 offset/session 线程
+ * 拉一轮；续拉只走 cell/change 线程推进，has_more=false 即停。
+ * Posts 只在
  * 首轮出现（plan 首屏的 557，整会话只拉一次，不重复请求）；Dramas
  * 是首轮 plan 的 507（按原序在前）加本轮 cell/change 新出的 507。
  * Order 是首轮混排顺序："d:<series_id>" 短剧、"p:<post_id>" 图文帖，
