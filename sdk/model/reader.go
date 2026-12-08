@@ -55,10 +55,14 @@ type RelatedWork struct {
 	TagText      string `json:"tag_text,omitempty"`
 	Vertical     bool   `json:"vertical"`
 	Upcoming     bool   `json:"upcoming"`
-	// SeasonCount 是同 IP 该部剧的真实季数：系列剧行
-	// （Seasons，与详情页选季同一份数据）给出的季数，不是本次
-	// plan 返回里数出来的条数——plan 每次只抽一部分季回来。
-	SeasonCount  int    `json:"season_count,omitempty"`
+	// SeasonCount 是同 IP 该部剧相关行显示的季数：已上线季的
+	// 行数，取系列剧行（Seasons，与详情页选季同一份数据）逐行
+	// 判已上线后得出，待上线/预约季不计（用户 2026-12-08 定）；
+	// 季表缺号也按实际行数算（如聚宝仙盆无 S7 行、已上线
+	// 15 行，显示 15）。不是本次 plan 返回里数出来的条数——
+	// plan 每次只抽一部分季回来。全未上线时为 0，调用方据此
+	// 不显示季数。
+	SeasonCount int `json:"season_count,omitempty"`
 }
 
 // ToneEntry 是音色表里的一条可选音色。

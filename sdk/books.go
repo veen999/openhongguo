@@ -817,16 +817,20 @@ func (c *Client) RelatedWorks(ctx context.Context, seriesID string) ([]model.Rel
 //
 // 分组键是详情里的 RelatedAlbumID（各季共用的合集 id，一次
 // GetSeriesBatch 全取到）：同合集的季归一组；没有合集 id 的就是
-// 平台认定的单季作品，各自成卡。季数是 Seasons() 的系列剧行——与
-// 详情页选季同一份数据；单季作品（无合集 id 且详情说单季）直接记
-// 1，不再多问一次。代表卡取季号最小的一张，顺序保持服务端原序。
+// 平台认定的单季作品，各自成卡。相关行季数取已上线季的行数
+// （用户 2026-12-08 定，推翻 12-07 相关行含待上线的口径）：
+// 取 Seasons() 系列剧行逐行判已上线，待上线/预约季不计；季表
+// 缺号也按实际行数算（如聚宝仙盆无 S7 行、已上线 15 行，
+// 显示 15季）。
+// 单季作品（无合集 id 且详情说单季）直接记 1（本身是预约壳则记
+// 0），不再多问一次。代表卡取季号最小的一张，顺序保持服务端原序。
 //
 // 标题推断已证实三处全错（用户 2026-12-07 实测，探针复核）：
 //   - 灵葫芦修仙记与「灵葫芦修仙记第二季」是两个单季作品（详情
 //     multi=false、无合集 id，各 1 季），标题去尾缀并成 2 季；
 //   - 凡人仙葫计划一次只回 18 季，系列剧行实为 19 季；
 //   - 车粉人狠 1–7 季的数字嵌在标题中间、聚宝仙盆灵界/仙界/神界
-//     三篇同属一个合集（7652284790778891326，系列剧行 16 季），
+//     三篇同属一个合集（7652284790778891326，季号编到第17季），
 //     标题分法全拆散了（各标 1 季 / 5、4、6 季）。
 //
 // 另：同小说改编的不同剧（如灵葫仙缘与灵葫芦修仙记，共用小说
@@ -847,12 +851,13 @@ func (c *Client) groupRelatedWorks(ctx context.Context, out []model.RelatedWork)
 			byID[d.Series.ID] = *d.Series
 		}
 	}
-	// 季号以详情的为准（服务端正数），plan 的季号只作后备。
+	// 季号以详情的为准（服务端正数），plan 的季号次之；两者都缺时
+	// 从标题末尾「第N季」反推，与季表行的 effectiveSeasonIndex 同口径。
 	seasonOf := func(w model.RelatedWork) int {
 		if d, ok := byID[w.SeriesID]; ok && d.SeasonIndex > 0 {
 			return d.SeasonIndex
 		}
-		return w.SeasonIndex
+		return effectiveRelatedSeasonIndex(w.Title, w.SeasonIndex)
 	}
 	keyOf := func(w model.RelatedWork) string {
 		if d, ok := byID[w.SeriesID]; ok && d.RelatedAlbumID != "" {
@@ -861,12 +866,16 @@ func (c *Client) groupRelatedWorks(ctx context.Context, out []model.RelatedWork)
 		return "single:" + w.SeriesID
 	}
 	deduped := make([]model.RelatedWork, 0, len(out))
+	// members 只统计 plan 里已上线的条目数：Seasons() 失败时的
+	// 季数兜底同样只数已上线行，不把预约壳算进去。
 	members := make([]int, 0, len(out))
 	pos := map[string]int{}
 	for _, w := range out {
 		key := keyOf(w)
 		if i, ok := pos[key]; ok {
-			members[i]++
+			if !w.Upcoming {
+				members[i]++
+			}
 			if s := seasonOf(w); s > 0 && (seasonOf(deduped[i]) <= 0 || s < seasonOf(deduped[i])) {
 				deduped[i] = w
 			}
@@ -874,20 +883,30 @@ func (c *Client) groupRelatedWorks(ctx context.Context, out []model.RelatedWork)
 		}
 		pos[key] = len(deduped)
 		deduped = append(deduped, w)
-		members = append(members, 1)
+		count := 0
+		if !w.Upcoming {
+			count = 1
+		}
+		members = append(members, count)
 	}
 	var wg sync.WaitGroup
 	for i := range deduped {
 		w := deduped[i]
 		if d, ok := byID[w.SeriesID]; ok && d.RelatedAlbumID == "" && !d.IsMultiSeason {
-			deduped[i].SeasonCount = 1
+			if w.Upcoming {
+				deduped[i].SeasonCount = 0
+			} else {
+				deduped[i].SeasonCount = 1
+			}
 			continue
 		}
 		wg.Add(1)
 		go func(i int, seriesID string, fallback int) {
 			defer wg.Done()
-			if al, err := c.Seasons(ctx, seriesID); err == nil && al.SeasonCount > 0 {
-				deduped[i].SeasonCount = al.SeasonCount
+			if al, err := c.Seasons(ctx, seriesID); err == nil && len(al.Seasons) > 0 {
+				// 全未上线的家族算出 0 也是真值（App 据此不显示
+				// 「·N季」，副标题本身已是「即将上线」），不退回兜底。
+				deduped[i].SeasonCount = releasedSeasonCount(al.Seasons)
 				return
 			}
 			deduped[i].SeasonCount = fallback
@@ -933,27 +952,97 @@ func (c *Client) getSeriesBatchParallel(ctx context.Context, ids []string) ([]mo
 	return out, nil
 }
 
+// seasonIndexTailRe 匹配标题末尾的「第X季」（X 为阿拉伯数字或中文数字）。
+var seasonIndexTailRe = regexp.MustCompile(`第\s*([0-9]+|[一二三四五六七八九十百千]+)\s*季\s*$`)
+
+// effectiveRelatedSeasonIndex 保证相关行条目的季号可用（仅供代表卡
+// 取最小季号）：结构化季号 >0 时以它为准；否则从标题末尾「第N季」
+// 反推（与 protocol 层季表行的 effectiveSeasonIndex 同口径）；标题
+// 也推不出时原样返回。
+func effectiveRelatedSeasonIndex(title string, raw int) int {
+	if raw > 0 {
+		return raw
+	}
+	m := seasonIndexTailRe.FindStringSubmatch(strings.TrimSpace(title))
+	if m == nil {
+		return raw
+	}
+	if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+		return n
+	}
+	if n := chineseSeasonNumber(m[1]); n > 0 {
+		return n
+	}
+	return raw
+}
+
+// chineseSeasonNumber 解析一..九千九百九十九类的中文数字（季号够用）。
+func chineseSeasonNumber(s string) int {
+	digits := map[rune]int{'一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
+	units := map[rune]int{'十': 10, '百': 100, '千': 1000}
+	total, current := 0, 0
+	for _, r := range s {
+		if d, ok := digits[r]; ok {
+			current = d
+		} else if u, ok := units[r]; ok {
+			if current == 0 {
+				current = 1
+			}
+			total += current * u
+			current = 0
+		} else {
+			return 0
+		}
+	}
+	return total + current
+}
+
+// releasedSeasonCount 数系列剧行里已上线季的行数，供相关行
+// 「N季」显示。待上线/预约季的标志（2026-12-08 探针，聚宝仙盆
+// S17、废土 S4 实测）：episode_cnt=0 且 sub_title_list 带「预计…
+// 上线」/「…人预约」文案（解析为 OnlineText/ReserveText）；已上线
+// 季集数 >0 且两文案皆空。Status 不可用——已上线与待上线行同为
+// updating。季表缺号按实际行数算：聚宝仙盆无 S7 行、已上线
+// 15 行、S17 待上线，显示 15（用户 2026-12-08 定）。
+func releasedSeasonCount(seasons []model.Season) int {
+	count := 0
+	for _, s := range seasons {
+		if s.EpisodeCount > 0 && s.OnlineText == "" && s.ReserveText == "" {
+			count++
+		}
+	}
+	return count
+}
+
 // dedupeRelatedByTitle 是 groupRelatedWorks 的降级路径：批量详情不可
 // 用时才按标题去季尾缀归并。标题推断已知三处错位（见上），只作保底。
 func dedupeRelatedByTitle(out []model.RelatedWork) []model.RelatedWork {
+	// 季数与主路径同口径：只数已上线条目，预约壳不计。
 	counts := map[string]int{}
 	for _, w := range out {
-		counts[dramaStem(w.Title, w.SeasonIndex)]++
+		if w.Upcoming {
+			continue
+		}
+		stem := dramaStem(w.Title, w.SeasonIndex)
+		counts[stem]++
 	}
+	countOf := func(stem string) int { return counts[stem] }
 	deduped := make([]model.RelatedWork, 0, len(out))
 	pos := map[string]int{}
 	for _, w := range out {
 		stem := dramaStem(w.Title, w.SeasonIndex)
 		if i, ok := pos[stem]; ok {
 			cur := deduped[i]
-			if w.SeasonIndex > 0 && (cur.SeasonIndex <= 0 || w.SeasonIndex < cur.SeasonIndex) {
-				w.SeasonCount = counts[stem]
+			wIndex := effectiveRelatedSeasonIndex(w.Title, w.SeasonIndex)
+			curIndex := effectiveRelatedSeasonIndex(cur.Title, cur.SeasonIndex)
+			if wIndex > 0 && (curIndex <= 0 || wIndex < curIndex) {
+				w.SeasonCount = countOf(stem)
 				deduped[i] = w
 			}
 			continue
 		}
 		pos[stem] = len(deduped)
-		w.SeasonCount = counts[stem]
+		w.SeasonCount = countOf(stem)
 		deduped = append(deduped, w)
 	}
 	return deduped
