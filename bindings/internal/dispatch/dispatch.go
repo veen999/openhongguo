@@ -150,6 +150,10 @@ var methods = map[string]method{
 		}
 		return c.GuessYouLike(ctx, id)
 	},
+	"resetGuessYouLike": func(ctx context.Context, c *sdk.Client, _ []json.RawMessage) (any, error) {
+		c.ResetGuessYouLike()
+		return nil, nil
+	},
 	"getSeriesBatch": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
 		var ids []string
 		if err := arg(a, 0, &ids); err != nil {

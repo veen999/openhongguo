@@ -16,7 +16,7 @@ type group struct {
 // groups 决定方法在文档里的分节和顺序。新增方法时要加进这里，否则测试失败。
 var groups = []group{
 	{"发现与搜索", []string{"Discover", "DiscoverPager", "Search", "SearchPager", "Suggest", "HotSearch", "SearchCues", "NewReleases"}},
-	{"短剧与分集", []string{"GetSeries", "GetSeriesBatch", "GetSeriesDetailV1", "ListEpisodes", "ListDanmaku", "Seasons", "SeriesRecommend", "GetAlbum", "RelatedWorks", "RelatedVideo", "GuessYouLike", "Upcoming", "CellChangeRaw", "PlanRelatedRaw"}},
+	{"短剧与分集", []string{"GetSeries", "GetSeriesBatch", "GetSeriesDetailV1", "ListEpisodes", "ListDanmaku", "Seasons", "SeriesRecommend", "GetAlbum", "RelatedWorks", "RelatedVideo", "GuessYouLike", "ResetGuessYouLike", "Upcoming", "CellChangeRaw", "PlanRelatedRaw", "PlanFromRaw", "CellChangeGuessRaw"}},
 	{"榜单与分类", []string{"ShortRank", "ShortFilterPanel", "ShortFilter", "RankRows", "RankGroups", "Ranking", "Categories", "CategoryLanding"}},
 	{"演员", []string{"Person", "PersonWorks"}},
 	{"评论与弹幕", []string{"CommentList", "CommentPanelList", "CommentReplyList", "SeriesReviews", "SeriesReviewSummary", "SeriesReviewReplies"}},
@@ -31,14 +31,18 @@ var renamed = map[string]string{
 	"ContentKey":          "",
 	"CellChangeRaw":       "",
 	"PlanRelatedRaw":      "",
+	"PlanFromRaw":         "",
+	"CellChangeGuessRaw":  "",
 	"FetchConfigSnapshot": "configSnapshot",
 }
 
 // otherNote 说明其他语言里没有的方法在哪里。
 var otherNote = map[string]string{
-	"ContentKey":     "并入 `resolvePlayback` 的结果",
-	"CellChangeRaw":  "探针 helper，不进绑定",
-	"PlanRelatedRaw": "探针 helper，不进绑定",
+	"ContentKey":         "并入 `resolvePlayback` 的结果",
+	"CellChangeRaw":      "探针 helper，不进绑定",
+	"PlanRelatedRaw":     "探针 helper，不进绑定",
+	"PlanFromRaw":        "探针 helper，不进绑定",
+	"CellChangeGuessRaw": "探针 helper，不进绑定",
 }
 
 // methodTables 生成分节的方法表。goNames 为真时同时列出 Go 和其他语言的

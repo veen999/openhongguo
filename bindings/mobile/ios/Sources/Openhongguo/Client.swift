@@ -374,6 +374,11 @@ public final class OpenhongguoClient: Sendable {
         let _: Nothing? = try await optional("resetDevice")
     }
 
+    /// 清掉猜你喜欢的分页会话：详情页每次进页先调一次，同部剧重进时首轮重新出新。
+    public func resetGuessYouLike() async throws {
+        let _: Nothing? = try await optional("resetGuessYouLike")
+    }
+
     /// 沿着游标逐部返回书城频道的剧，去掉跨页重复。
     public func discoverAll(_ options: DiscoverOptions = DiscoverOptions(), maxPages: Int = .max) -> AsyncThrowingStream<SeriesSummary, Error> {
         walk(start: options.cursor, maxPages: maxPages) { [self] cursor in

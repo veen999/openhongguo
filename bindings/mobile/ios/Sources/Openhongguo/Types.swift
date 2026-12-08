@@ -732,9 +732,10 @@ public struct GuessMember: Codable, Hashable, Sendable {
     }
 }
 
-/// GuessPost 是 cell/change 展开后的一篇 504 帖子（剧单广场）：
+/// GuessPost 是 plan 首屏 506 格里的一篇 557 图文帖（post_type=22）：
 /// 标题、正文（按 skeleton 顺序）、配图、帖子里的剧。作者、点赞数、
-/// 评论数接口里没有，不造假、不展示。
+/// 评论数接口里没有，不造假、不展示。504 剧单广场帖（cell/change 展
+/// 开的全局池）不再经此返回。
 public struct GuessPost: Codable, Hashable, Sendable {
     public var postId: String
     public var title: String
@@ -843,27 +844,38 @@ public struct GuessTextPart: Codable, Hashable, Sendable {
     }
 }
 
-/// GuessYouLike 是详情页「猜你喜欢」区的一次取回：plan 506 格。
-/// 507 短剧直出；506 全是 557 图文贴时展开 cell/change 拿 504 帖子，
-/// 两者不同时出现（帖子只在没有短剧时展开）。推荐位每次轮换，不缓存。
+/// GuessYouLike 是详情页「猜你喜欢」区的一轮取回：plan（from=
+/// detail_page_recommend）取 506 格（507 短剧与 557 图文帖混排，
+/// 服务端按推荐位随机交错），首轮再 cell/change 按 related_book_id +
+/// 累积 filter_ids 拉 507 短剧出新；续拉只走 cell/change。Posts 只在
+/// 首轮出现（plan 首屏的 557，整会话只拉一次，不重复请求）；Dramas
+/// 是首轮 plan 的 507（按原序在前）加本轮 cell/change 新出的 507。
+/// Order 是首轮混排顺序："d:<series_id>" 短剧、"p:<post_id>" 图文帖，
+/// 按 plan 的 506 cell_data 原序，其后追加本轮 cell/change 新出的
+/// 短剧；续拉轮次为空。推荐位每次轮换，不缓存。
 public struct GuessYouLike: Codable, Hashable, Sendable {
     public var dramas: [GuessDrama]
     public var posts: [GuessPost]
+    /// Order 是首轮混排顺序（见上）；续拉轮次为空。
+    public var order: [String]
 
-    public init(dramas: [GuessDrama] = [], posts: [GuessPost] = []) {
+    public init(dramas: [GuessDrama] = [], posts: [GuessPost] = [], order: [String] = []) {
         self.dramas = dramas
         self.posts = posts
+        self.order = order
     }
 
     enum CodingKeys: String, CodingKey {
         case dramas
         case posts
+        case order
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.dramas = try c.decodeIfPresent([GuessDrama].self, forKey: .dramas) ?? []
         self.posts = try c.decodeIfPresent([GuessPost].self, forKey: .posts) ?? []
+        self.order = try c.decodeIfPresent([String].self, forKey: .order) ?? []
     }
 }
 

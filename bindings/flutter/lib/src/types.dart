@@ -756,9 +756,10 @@ class GuessMember {
       };
 }
 
-/// GuessPost 是 cell/change 展开后的一篇 504 帖子（剧单广场）：
+/// GuessPost 是 plan 首屏 506 格里的一篇 557 图文帖（post_type=22）：
 /// 标题、正文（按 skeleton 顺序）、配图、帖子里的剧。作者、点赞数、
-/// 评论数接口里没有，不造假、不展示。
+/// 评论数接口里没有，不造假、不展示。504 剧单广场帖（cell/change 展
+/// 开的全局池）不再经此返回。
 class GuessPost {
   final String postId;
   final String title;
@@ -870,28 +871,39 @@ class GuessTextPart {
       };
 }
 
-/// GuessYouLike 是详情页「猜你喜欢」区的一次取回：plan 506 格。
-/// 507 短剧直出；506 全是 557 图文贴时展开 cell/change 拿 504 帖子，
-/// 两者不同时出现（帖子只在没有短剧时展开）。推荐位每次轮换，不缓存。
+/// GuessYouLike 是详情页「猜你喜欢」区的一轮取回：plan（from=
+/// detail_page_recommend）取 506 格（507 短剧与 557 图文帖混排，
+/// 服务端按推荐位随机交错），首轮再 cell/change 按 related_book_id +
+/// 累积 filter_ids 拉 507 短剧出新；续拉只走 cell/change。Posts 只在
+/// 首轮出现（plan 首屏的 557，整会话只拉一次，不重复请求）；Dramas
+/// 是首轮 plan 的 507（按原序在前）加本轮 cell/change 新出的 507。
+/// Order 是首轮混排顺序："d:<series_id>" 短剧、"p:<post_id>" 图文帖，
+/// 按 plan 的 506 cell_data 原序，其后追加本轮 cell/change 新出的
+/// 短剧；续拉轮次为空。推荐位每次轮换，不缓存。
 class GuessYouLike {
   final List<GuessDrama> dramas;
   final List<GuessPost> posts;
+  /// Order 是首轮混排顺序（见上）；续拉轮次为空。
+  final List<String> order;
 
   const GuessYouLike({
     this.dramas = const [],
     this.posts = const [],
+    this.order = const [],
   });
 
   /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
   factory GuessYouLike.fromJson(Map<String, dynamic> j) => GuessYouLike(
         dramas: _asList(j['dramas'], (e) => GuessDrama.fromJson(_asMap(e))),
         posts: _asList(j['posts'], (e) => GuessPost.fromJson(_asMap(e))),
+        order: _asList(j['order'], (e) => _asString(e)),
       );
 
   /// 编码成与 Go SDK 相同的 JSON。
   Map<String, dynamic> toJson() => {
         'dramas': dramas.map((e) => e.toJson()).toList(),
         'posts': posts.map((e) => e.toJson()).toList(),
+        'order': order,
       };
 }
 

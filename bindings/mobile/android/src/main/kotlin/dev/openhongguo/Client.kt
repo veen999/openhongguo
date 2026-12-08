@@ -205,6 +205,11 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
     suspend fun guessYouLike(seriesId: String): GuessYouLike =
         GuessYouLike.fromJson(call("guessYouLike", seriesId).asObject())
 
+    /** 清掉猜你喜欢的分页会话：详情页每次进页先调一次，同部剧重进时首轮重新出新（否则旧会话的已见 id 已满、续拉只回 0 新内容）。 */
+    suspend fun resetGuessYouLike() {
+        call("resetGuessYouLike")
+    }
+
     /** 一部剧的分集列表。 */
     suspend fun listEpisodes(seriesId: String, options: EpisodeOptions = EpisodeOptions()): Page<Episode> =
         page(call("listEpisodes", seriesId, options.toJson()), Episode::fromJson)

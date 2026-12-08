@@ -55,12 +55,12 @@ type Client struct {
 	// probationWindow 是本地复核采用的试用期时长（构造时由
 	// Options.ProbationWindow 或默认 probationTargetAge 定版）。
 	probationWindow time.Duration
-	resetter     deviceResetter
+	resetter        deviceResetter
 	// contentKeyMu 保护 contentKeys：小说正文的内容键按设备 id 缓存，
 	// 设备轮换后旧键自动失效（键与注册时的设备绑定）。
 	// configMu 保护 configSnap：最近一次上游 AB 配置快照
 	// （见 config.go），dr_scene 开关据此选路。
-	configMu   sync.Mutex
+	configMu     sync.Mutex
 	configSnap   *ConfigSnapshot
 	contentKeyMu sync.Mutex
 	contentKeys  map[string]string
@@ -116,6 +116,11 @@ type Client struct {
 	fridaAt      time.Time
 	// durations 记住各集的时长，供 ListDanmaku 使用。
 	durations durationCache
+	// guessMu 保护 guessSession：猜你喜欢的分页会话（见 books.go 的
+	// GuessYouLike）。同一部剧的连续调用共享 cell_id 与已见
+	// series_id（filter_ids 靠它累积出新）；切到别的剧即重开会话。
+	guessMu      sync.Mutex
+	guessSession *guessSession
 	// channels 是本地取址通道的健康跟踪（见 channel_health.go）：
 	// 平台逐通道开关发放，取址链按它跳过已知不发放的通道、优先用
 	// 最近成功的通道，不再每次从链首白试死通道。
@@ -175,11 +180,11 @@ func NewClient(opts Options) (*Client, error) {
 		transport = newRemoteSigner(transport, opts.SignerURL, opts.SignerToken)
 	}
 	c := &Client{
-		device:        opts.Device.OrDefault(),
-		retryAttempts: attempts,
-		deviceResets:  resets,
+		device:          opts.Device.OrDefault(),
+		retryAttempts:   attempts,
+		deviceResets:    resets,
 		probationWindow: probation,
-		transport:     transport, profileStore: opts.ProfileStore,
+		transport:       transport, profileStore: opts.ProfileStore,
 		signer:         opts.Signer,
 		playbackSigner: sign.NewPlaybackV5Signer(opts.Clock().UnixMilli()),
 		authProvider:   opts.AuthProvider,

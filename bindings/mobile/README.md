@@ -143,7 +143,8 @@ Swift 包从 GitHub Release 下载 Go 编译出的 xcframework。最低系统版
 | `getAlbum(albumId)` | 加载一个合集（多季合集）及其各季 |
 | `relatedWorks(seriesId)` | 返回一部短剧的相关作品（详情页「相关短剧」区） |
 | `relatedVideo(bookId)` | 加载一部小说关联的改编短剧列表（小说→短剧方向）：GET /reading/reader/related_video/v1/，参数只有 book_id |
-| `guessYouLike(seriesId)` | 返回详情页「猜你喜欢」区：同一份 plan 响应（与 RelatedWorks 同款请求）里的 show_type=506 格 |
+| `guessYouLike(seriesId)` | 返回详情页「猜你喜欢」区的一轮内容（新流，2026-12-08 按用户文档改；2026-12-08 557 图文帖加回，混排） |
+| `resetGuessYouLike()` | 清掉 GuessYouLike 的分页会话（cell_id + 已见 series_id） |
 | `upcoming(cursor)` | 加载预告榜的一页：同一 subscribe/list 接口的 tab_type 2 面板，返回远期已宣布作品（数周至数月后上线），条目形状与上新日历相同（Online 恒 false，Heat 是「N万人预约」，Note 是「预计X上线」文案，PublishAt 多数有确切时刻、少数只有月份时为零值） |
 
 ### 榜单与分类

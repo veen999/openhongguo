@@ -3147,16 +3147,16 @@ func ParseCategoryLanding(raw []byte) (*model.CategoryPage, error) {
 			HasMore bool            `json:"has_more"`
 			Rule    json.RawMessage `json:"rule"`
 			Books   []struct {
-				ID         flexString   `json:"book_id"`
-				Title      string       `json:"book_name"`
-				Author     string       `json:"author"`
-				Abstract   string       `json:"abstract"`
-				Cover      string       `json:"thumb_url"`
-				Category   string       `json:"category"`
-				Words      flexInt64    `json:"word_number"`
-				Score      flexString   `json:"score"`
-				Chapters   flexInt64    `json:"chapter_number"`
-				TotalPrice flexInt64    `json:"total_price"`
+				ID         flexString `json:"book_id"`
+				Title      string     `json:"book_name"`
+				Author     string     `json:"author"`
+				Abstract   string     `json:"abstract"`
+				Cover      string     `json:"thumb_url"`
+				Category   string     `json:"category"`
+				Words      flexInt64  `json:"word_number"`
+				Score      flexString `json:"score"`
+				Chapters   flexInt64  `json:"chapter_number"`
+				TotalPrice flexInt64  `json:"total_price"`
 				// related_audio_bookids 是一个字符串，形如
 				// "[6959807164047166471,7647444871128566846]"，不是 JSON 数组。
 				AudioIDs string `json:"related_audio_bookids"`
@@ -3633,9 +3633,9 @@ func ParseRelatedVideo(raw []byte) ([]model.RelatedVideo, error) {
 		Code int `json:"code"`
 		Data struct {
 			VersionList []struct {
-				Cover          string `json:"cover"`
-				Title          string `json:"title"`
-				VideoVersionID string `json:"video_version_id"`
+				Cover          string         `json:"cover"`
+				Title          string         `json:"title"`
+				VideoVersionID string         `json:"video_version_id"`
 				SubTitleList   []subTitleItem `json:"sub_title_list"`
 			} `json:"related_video_version_list"`
 		} `json:"data"`
@@ -3843,6 +3843,276 @@ func ParsePlanGuess(raw []byte) (GuessPlan, error) {
 	return out, nil
 }
 
+// findShowTypeCell 在 plan/cell 响应里递归找第一个 show_type == st 的 cell。
+func findShowTypeCell(v any, st float64) map[string]any {
+	switch t := v.(type) {
+	case map[string]any:
+		if s, ok := t["show_type"].(float64); ok && s == st {
+			return t
+		}
+		for _, child := range t {
+			if found := findShowTypeCell(child, st); found != nil {
+				return found
+			}
+		}
+	case []any:
+		for _, child := range t {
+			if found := findShowTypeCell(child, st); found != nil {
+				return found
+			}
+		}
+	}
+	return nil
+}
+
+// ParsePlanGuessCellID 从 plan 响应里取 show_type=506 格的 cell_id。
+// cell_id 是 64 位整数：JSON 里可能是数字（float64 会丢精度，
+// 6975711477277655048 这类值必须用 cell_id_str）或字符串；优先
+// cell_id_str，缺失时按 %.0f 格式化数字。找不到 506 格或 cell_id
+// 为空时返回 ""，不报错（调用方按失败处理）。
+func ParsePlanGuessCellID(raw []byte) (string, error) {
+	var env struct {
+		Code int    `json:"code"`
+		Data any    `json:"data"`
+		Msg  string `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return "", err
+	}
+	if env.Code != 0 {
+		return "", fmt.Errorf("plan guess cell: code %d", env.Code)
+	}
+	slot := findShowTypeCell(env.Data, 506)
+	if slot == nil {
+		return "", nil
+	}
+	if s, ok := slot["cell_id_str"].(string); ok && s != "" {
+		return s, nil
+	}
+	if f, ok := slot["cell_id"].(float64); ok && f != 0 {
+		return strconv.FormatFloat(f, 'f', 0, 64), nil
+	}
+	if s, ok := slot["cell_id"].(string); ok {
+		return s, nil
+	}
+	return "", nil
+}
+
+// asFloat 把 JSON 里的数字（UseNumber 解出的 json.Number、普通
+// float64、数字字符串）统一成 float64；非数字返回 ok=false。
+func asFloat(v any) (float64, bool) {
+	switch t := v.(type) {
+	case json.Number:
+		f, err := t.Float64()
+		return f, err == nil
+	case float64:
+		return t, true
+	case string:
+		f, err := strconv.ParseFloat(t, 64)
+		return f, err == nil
+	}
+	return 0, false
+}
+
+// anyID 把 JSON 里的 id（字符串、json.Number、float64）统一成字符串；
+// 64 位 id 必须走字符串/json.Number，float64 会丢精度（19 位 post_id
+// 如 7716695187505840664 用 float64 转出来是错的）。
+func anyID(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case json.Number:
+		return t.String()
+	case float64:
+		return strconv.FormatFloat(t, 'f', 0, 64)
+	}
+	return ""
+}
+
+// GuessMixed 是 plan 506 格按 cell_data 原序的混排结果：507 短剧与
+// 557 图文帖按服务端下发顺序交错（探针 probe-guess-posts.txt：废土
+// 首屏 6 部剧 + 3 篇帖子，[帖，剧，剧，剧，帖，剧，剧，剧，帖]）。
+type GuessMixed struct {
+	// CellID 是 506 格的 cell_id（优先 cell_id_str，64 位防丢精度）。
+	CellID string
+	// Dramas 是 plan 里的 507，按原序。
+	Dramas []model.GuessDrama
+	// Posts 是 plan 里的 557 图文帖，按原序；只拉一次（首屏）。
+	Posts []model.GuessPost
+	// Order 是首轮混排顺序："d:<series_id>" 短剧、"p:<post_id>" 图文帖。
+	Order []string
+}
+
+// ParsePlanGuessMixed 解析 plan 接口（from=detail_page_recommend）
+// 响应里的 show_type=506「猜你喜欢」格：按 cell_data 原序返回 507
+// 短剧与 557 图文帖的混排。557 的 post_data 与 504 帖子同形
+// （content 是 materials + skeleton 的 JSON 字符串），复用
+// parseCellChangePost；成员剧仍是 series_card_id，调用方批量换详情。
+// 506 格找不到时返回空结果而非错误。
+func ParsePlanGuessMixed(raw []byte) (GuessMixed, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var env struct {
+		Code int    `json:"code"`
+		Data any    `json:"data"`
+		Msg  string `json:"message"`
+	}
+	if err := dec.Decode(&env); err != nil {
+		return GuessMixed{}, err
+	}
+	if env.Code != 0 {
+		return GuessMixed{}, fmt.Errorf("plan guess mixed: code %d", env.Code)
+	}
+	var find func(v any) map[string]any
+	find = func(v any) map[string]any {
+		switch t := v.(type) {
+		case map[string]any:
+			if f, ok := asFloat(t["show_type"]); ok && f == 506 {
+				return t
+			}
+			for _, child := range t {
+				if found := find(child); found != nil {
+					return found
+				}
+			}
+		case []any:
+			for _, child := range t {
+				if found := find(child); found != nil {
+					return found
+				}
+			}
+		}
+		return nil
+	}
+	slot := find(env.Data)
+	if slot == nil {
+		return GuessMixed{}, nil
+	}
+	out := GuessMixed{}
+	if s, ok := slot["cell_id_str"].(string); ok && s != "" {
+		out.CellID = s
+	} else {
+		out.CellID = anyID(slot["cell_id"])
+	}
+	subs, _ := slot["cell_data"].([]any)
+	seenDrama := map[string]bool{}
+	seenPost := map[string]bool{}
+	for _, s := range subs {
+		sm, ok := s.(map[string]any)
+		if !ok {
+			continue
+		}
+		st, ok := asFloat(sm["show_type"])
+		if !ok {
+			continue
+		}
+		switch int(st) {
+		case 507:
+			items, _ := sm["video_data"].([]any)
+			for _, it := range items {
+				m, ok := it.(map[string]any)
+				if !ok {
+					continue
+				}
+				w := guessDramaFromMap(m)
+				if w.SeriesID == "" || seenDrama[w.SeriesID] {
+					continue
+				}
+				seenDrama[w.SeriesID] = true
+				out.Dramas = append(out.Dramas, w)
+				out.Order = append(out.Order, "d:"+w.SeriesID)
+			}
+		case 557:
+			posts, _ := sm["post_data"].([]any)
+			for _, pp := range posts {
+				pm, ok := pp.(map[string]any)
+				if !ok {
+					continue
+				}
+				post, ok := parsePlanPost(pm)
+				if !ok || post.PostID == "" || seenPost[post.PostID] {
+					continue
+				}
+				seenPost[post.PostID] = true
+				out.Posts = append(out.Posts, post)
+				out.Order = append(out.Order, "p:"+post.PostID)
+			}
+		}
+	}
+	return out, nil
+}
+
+// parsePlanPost 把 plan 506 格里一个 557 子 cell 的 post_data 条目
+// 映射成 GuessPost：只收 post_type=22 图文帖。content 与 504 帖子
+// 同形（materials + skeleton HTML），复用 parseCellChangePost（标题、
+// 正文段落、配图、series_card_id 成员剧）；标题与封面以 post_data
+// 的直出字段为准（title、cover_url）。content 坏掉时也不丢卡：
+// 标题+封面照常出，正文与成员为空（详情页只剩标题）。
+func parsePlanPost(pm map[string]any) (model.GuessPost, bool) {
+	if f, ok := asFloat(pm["post_type"]); !ok || int(f) != 22 {
+		return model.GuessPost{}, false
+	}
+	postID := anyID(pm["post_id"])
+	content, _ := pm["content"].(string)
+	post, _ := parseCellChangePost(postID, content)
+	if post.PostID == "" {
+		post.PostID = postID
+	}
+	if t, _ := pm["title"].(string); t != "" {
+		post.Title = t
+	}
+	if u, _ := pm["cover_url"].(string); u != "" {
+		post.Cover = u
+	}
+	if post.Title == "" {
+		return model.GuessPost{}, false
+	}
+	return post, true
+}
+
+// ParseCellChangeDramas 解析 cell/change（v74532，猜你喜欢新流）的
+// 响应：data.cell_view.cell_data[] 里 show_type=507 的 video_data，
+// 逐条按 guessDramaFromMap 映射（与 plan 里的 507 同形），按
+// series_id 去重（留第一条）、跳过空 id。has_more/next_offset 不可
+// 信（池子耗尽时仍回 has_more=true、同一批反复出现），不解析、
+// 不返回——耗尽由调用方按连续 0 新判定。
+func ParseCellChangeDramas(raw []byte) ([]model.GuessDrama, error) {
+	var env struct {
+		Code int `json:"code"`
+		Data struct {
+			View struct {
+				CellData []struct {
+					ShowType  int              `json:"show_type"`
+					VideoData []map[string]any `json:"video_data"`
+				} `json:"cell_data"`
+			} `json:"cell_view"`
+		} `json:"data"`
+		Msg string `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if env.Code != 0 {
+		return nil, fmt.Errorf("cell change dramas: code %d", env.Code)
+	}
+	seen := map[string]bool{}
+	var out []model.GuessDrama
+	for _, cd := range env.Data.View.CellData {
+		if cd.ShowType != 507 {
+			continue
+		}
+		for _, m := range cd.VideoData {
+			w := guessDramaFromMap(m)
+			if w.SeriesID == "" || seen[w.SeriesID] {
+				continue
+			}
+			seen[w.SeriesID] = true
+			out = append(out, w)
+		}
+	}
+	return out, nil
+}
+
 // guessDramaFromMap 把一个 507 video_data 条目映射成 GuessDrama。
 // score 可能是字符串也可能是数字；category_schema 是 JSON 字符串，
 // 里面是标签数组（字段名不定：tags/category/labels 任一），
@@ -3982,7 +4252,7 @@ func ParseCellChangePosts(raw []byte) ([]model.GuessPost, error) {
 		Data struct {
 			View struct {
 				CellData []struct {
-					ShowType int    `json:"show_type"`
+					ShowType int `json:"show_type"`
 					PostData []struct {
 						PostID  string `json:"post_id"`
 						Content string `json:"content"`

@@ -144,3 +144,138 @@ func TestParsePlanGuess(t *testing.T) {
 		t.Errorf("expand = %s/%s, want 888/999", plan.ExpandCellID, plan.ExpandPlanID)
 	}
 }
+
+// TestParsePlanGuessCellID：506 格的 cell_id 是 64 位整数，JSON 里
+// 数字会丢精度，必须优先用 cell_id_str（探针：废土 506 cell_id_str
+// = 6975711477277655048）。
+func TestParsePlanGuessCellID(t *testing.T) {
+	raw := []byte(`{"code":0,"data":[{"show_type":506,"cell_id":6975711477277655048,"cell_id_str":"6975711477277655048","cell_data":[]}]}`)
+	id, err := ParsePlanGuessCellID(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != "6975711477277655048" {
+		t.Errorf("cell id = %q, want 6975711477277655048", id)
+	}
+	// 无 506 格：空串、不报错。
+	id, err = ParsePlanGuessCellID([]byte(`{"code":0,"data":[{"show_type":547,"cell_data":[]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != "" {
+		t.Errorf("cell id = %q, want empty when no 506 cell", id)
+	}
+}
+
+// TestParseCellChangeDramas：cell/change 新流的 507 解析——
+// data.cell_view.cell_data[] 里 show_type=507 的 video_data；去重、
+// 跳过空 id；非 507 子格忽略；has_more/next_offset 不可信，不解析。
+func TestParseCellChangeDramas(t *testing.T) {
+	raw := []byte(`{"code":0,"data":{"cell_view":{"cell_data":[
+		{"show_type":507,"video_data":[
+			{"series_id":"111","title":"剧A","cover":"https://x/1.heic","rec_text":"100万热度","score":"8.1","episode_cnt":50,"category_schema":"[{\"name\":\"玄幻\"}]","content_type":1,"vertical":true},
+			{"series_id":"111","title":"剧A","cover":"https://x/1.heic","rec_text":"100万热度","score":"8.1","episode_cnt":50,"category_schema":"玄幻","content_type":1,"vertical":true},
+			{"series_id":"","title":"无id","cover":"","rec_text":"","score":"","episode_cnt":0,"category_schema":"","content_type":1,"vertical":false}
+		]},
+		{"show_type":507,"video_data":[
+			{"series_id":"222","title":"剧B","cover":"https://x/2.heic","rec_text":"50万热度","score":7.5,"episode_cnt":0,"category_schema":"","content_type":1007,"vertical":false}
+		]},
+		{"show_type":504,"video_data":[]}
+	]},"has_more":true,"next_offset":9}}`)
+	dramas, err := ParseCellChangeDramas(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dramas) != 2 {
+		t.Fatalf("got %d dramas, want 2 (dedupe + skip empty id)", len(dramas))
+	}
+	if dramas[0].Title != "剧A" || dramas[0].Score != "8.1" || len(dramas[0].Tags) != 1 || dramas[0].Tags[0] != "玄幻" {
+		t.Errorf("drama[0] = %+v, want 剧A score 8.1 tags [玄幻]", dramas[0])
+	}
+	if dramas[1].Title != "剧B" || dramas[1].Score != "7.5" || !dramas[1].Upcoming {
+		t.Errorf("drama[1] = %+v, want 剧B score 7.5 upcoming", dramas[1])
+	}
+}
+
+// TestParsePlanGuessMixed：plan 506 格按 cell_data 原序混排——
+// 507 短剧与 557 图文帖交错，Order 保留原序；post_id 在 JSON 里是
+// 数字（19 位），必须用 json.Number 读，不能走 float64（会丢精度）；
+// post_type 非 22 的跳过；同 id 去重（留第一次）；标题与封面以
+// post_data 直出字段为准（不是 skeleton 里的 h1）。
+func TestParsePlanGuessMixed(t *testing.T) {
+	raw := []byte(`{"code":0,"data":[{"show_type":506,"cell_id_str":"6975711477277655048","cell_data":[
+		{"show_type":557,"post_data":[
+			{"post_id":7716695187505840664,"post_type":22,"title":"废土第三季｜资源博弈","cover_url":"https://x/cover.heic","content":"{\"materials\":[{\"type\":\"img-list\",\"data\":{\"web_url\":\"https://x/img.heic\",\"datas\":[{\"web_uri\":\"tos-cn-x/img\",\"web_url\":\"https://x/img.heic\"}]}},{\"type\":\"series_card_id\",\"data\":{\"series_card_id\":\"7714349585551854654\"}}],\"skeleton\":{\"data\":\"<cc_material_0 data-type=\\\"img-list\\\" /><h1>另一个标题</h1><p>正文一段</p><cc_material_1 data-type=\\\"series_card_id\\\" />\"}}"}
+		]},
+		{"show_type":507,"video_data":[
+			{"series_id":"7712483604969835545","title":"皇帝城第二季","cover":"https://x/1.heic","rec_text":"5534万热度","score":"8.2","episode_cnt":254,"category_schema":"[{\"name\":\"奇幻\"}]","content_type":1004,"vertical":false}
+		]},
+		{"show_type":557,"post_data":[
+			{"post_id":7716695187505840665,"post_type":99,"title":"非图文帖","cover_url":"https://x/cover2.heic","content":"{}"}
+		]},
+		{"show_type":557,"post_data":[
+			{"post_id":7716695187505840664,"post_type":22,"title":"重复帖","cover_url":"https://x/cover.heic","content":"{}"}
+		]},
+		{"show_type":507,"video_data":[
+			{"series_id":"7712483604969835545","title":"皇帝城第二季","cover":"https://x/1.heic","rec_text":"5534万热度","score":"8.2","episode_cnt":254,"category_schema":"","content_type":1004,"vertical":false}
+		]}
+	]}]}`)
+	mixed, err := ParsePlanGuessMixed(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mixed.CellID != "6975711477277655048" {
+		t.Errorf("cell id = %q, want 6975711477277655048", mixed.CellID)
+	}
+	if len(mixed.Dramas) != 1 {
+		t.Fatalf("got %d dramas, want 1 (dedupe)", len(mixed.Dramas))
+	}
+	if len(mixed.Posts) != 1 {
+		t.Fatalf("got %d posts, want 1 (post_type filter + dedupe)", len(mixed.Posts))
+	}
+	wantOrder := []string{"p:7716695187505840664", "d:7712483604969835545"}
+	if len(mixed.Order) != len(wantOrder) {
+		t.Fatalf("order = %v, want %v", mixed.Order, wantOrder)
+	}
+	for i, k := range wantOrder {
+		if mixed.Order[i] != k {
+			t.Errorf("order[%d] = %q, want %q (19-digit post_id must not lose precision)", i, mixed.Order[i], k)
+		}
+	}
+	post := mixed.Posts[0]
+	if post.PostID != "7716695187505840664" {
+		t.Errorf("post id = %q, want 7716695187505840664", post.PostID)
+	}
+	if post.Title != "废土第三季｜资源博弈" {
+		t.Errorf("post title = %q, want直出 title field (not skeleton h1)", post.Title)
+	}
+	if post.Cover != "https://x/cover.heic" {
+		t.Errorf("post cover = %q, want cover_url", post.Cover)
+	}
+	if post.FallbackCover != "tos-cn-x/img" {
+		t.Errorf("post fallback cover = %q, want datas[0].web_uri", post.FallbackCover)
+	}
+	if len(post.Members) != 1 || post.Members[0].SeriesID != "7714349585551854654" {
+		t.Errorf("post members = %+v, want [7714349585551854654]", post.Members)
+	}
+	var hasText, hasImage bool
+	for _, s := range post.Segments {
+		if s.Kind == "text" {
+			hasText = true
+		}
+		if s.Kind == "image" {
+			hasImage = true
+		}
+	}
+	if !hasText || !hasImage {
+		t.Errorf("post segments = %+v, want text + image", post.Segments)
+	}
+	// 无 506 格：空结果、不报错。
+	empty, err := ParsePlanGuessMixed([]byte(`{"code":0,"data":[{"show_type":547,"cell_data":[]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty.CellID != "" || len(empty.Dramas) != 0 || len(empty.Posts) != 0 || len(empty.Order) != 0 {
+		t.Errorf("no-506 result = %+v, want empty", empty)
+	}
+}
