@@ -232,8 +232,8 @@ var (
 	probationReprobeInterval = 10 * time.Second
 )
 
-// probeTwoChannels 在统一身份上顺序单发至多两条关键通道（持久
-// 首选 + 对照通道），任一拿到模型即本地可用。顺序单发是实测最
+// probeTwoChannels 在单身份上顺序单发真实链头部关键通道
+// （v5/playerV1/tabMulti，持久首选置前），任一拿到模型即本地可用。顺序单发是实测最
 // 可靠的确认方式：并发齐射本身会把身份打空。
 func (c *Client) probeTwoChannels(ctx context.Context, p *DeviceProfile, episodeID string) bool {
 	for _, name := range c.probeChannelOrder() {

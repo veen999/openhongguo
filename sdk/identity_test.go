@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -225,7 +226,7 @@ func TestRegistrationFailureBackoffAndManualBypass(t *testing.T) {
 	if registers.Load() != 2 || store.p.DeviceID != "999888" {
 		t.Fatalf("registers=%d device=%s", registers.Load(), store.p.DeviceID)
 	}
-	if store.p.State.Registration != registrationUnifiedEnriched {
+	if store.p.State.Registration != registrationCatalog {
 		t.Fatalf("registration = %q", store.p.State.Registration)
 	}
 }
@@ -260,5 +261,69 @@ func TestClassify110001OnlyVideoDetail(t *testing.T) {
 	proven := &CodeError{Code: 110001, Kind: protocol.KindDeviceRejected, Path: protocol.PathSeries}
 	if _, definitive, counts := classifyIdentityFailure(proven, identityPolicyCore); !counts || definitive {
 		t.Fatalf("video_detail 110001 counts=%v definitive=%v", counts, definitive)
+	}
+}
+
+func TestVideoDetail110001FallsBackToMultiSameIdentity(t *testing.T) {
+	store := &identityTestStore{p: legacyProfile()}
+	var registers, videoDetail, multi atomic.Int32
+	batch, err := os.ReadFile("../testdata/protocol/series-batch.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewClient(Options{
+		Transport: remoteStubTransport{handler: func(req *Request) (*Response, error) {
+			switch {
+			case strings.Contains(req.URL, "device_register"):
+				registers.Add(1)
+			case strings.Contains(req.URL, protocol.PathSeriesDetailV1):
+				multi.Add(1)
+				return &Response{StatusCode: 200, Headers: map[string]string{}, Body: batch}, nil
+			case strings.Contains(req.URL, protocol.PathSeries):
+				videoDetail.Add(1)
+				return &Response{StatusCode: 200, Headers: map[string]string{},
+					Body: []byte(`{"code":110001,"message":"未知异常"}`)}, nil
+			}
+			return jsonResponse(200, map[string]any{"code": 0}), nil
+		}},
+		ProfileStore: store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	page, err := c.ListEpisodes(ctx, "7100000000000101", EpisodeOptions{})
+	if err != nil || len(page.Items) == 0 {
+		t.Fatalf("episodes via multi fallback = %+v err=%v", page, err)
+	}
+	// 冷却内第二次直走 multi，不再打被拒的 video_detail。
+	if _, err := c.GetSeries(ctx, "7100000000000101"); err != nil {
+		t.Fatal(err)
+	}
+	if registers.Load() != 0 || videoDetail.Load() != 1 || multi.Load() != 2 {
+		t.Fatalf("registers=%d videoDetail=%d multi=%d", registers.Load(), videoDetail.Load(), multi.Load())
+	}
+	if store.p.DeviceID != "111222333" {
+		t.Fatalf("identity changed: %s", store.p.DeviceID)
+	}
+}
+
+func TestProbeChannelOrderMatchesRealChainHead(t *testing.T) {
+	c, err := NewClient(Options{
+		Transport:    remoteStubTransport{handler: func(req *Request) (*Response, error) { return jsonResponse(200, map[string]any{"code": 0}), nil }},
+		ProfileStore: &identityTestStore{p: legacyProfile()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.probeChannelOrder()
+	want := []string{channelVideoModelV5, channelPlayerV1, channelTabMulti}
+	if len(got) != len(want) {
+		t.Fatalf("probe order = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("probe order = %v, want %v", got, want)
+		}
 	}
 }

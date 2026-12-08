@@ -3,9 +3,7 @@ package sdk
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/url"
-	"strconv"
 	"time"
 
 	"github.com/beilunyang/openhongguo/internal/protocol"
@@ -20,6 +18,7 @@ import (
 const (
 	registrationLegacyCatalog   = "legacy-catalog"
 	registrationUnifiedEnriched = "unified-enriched"
+	registrationCatalog         = "catalog"
 
 	identityStateSchema = 1
 
@@ -127,7 +126,7 @@ func ensureIdentityState(p *DeviceProfile, now time.Time) bool {
 				st.RegisteredAt = p.CreatedAt.UnixMilli()
 			}
 		} else {
-			st.Registration = registrationUnifiedEnriched
+			st.Registration = registrationCatalog
 		}
 		changed = true
 	}
@@ -285,11 +284,11 @@ func registrationFailureBackoff(failures int) time.Duration {
 	return backoff
 }
 
-// registerUnifiedLocked 注册 p 这台统一身份。调用方必须持有
+// registerIdentityLocked 注册 p 这台单身份。调用方必须持有
 // guestMu。manual 表示用户明确手动重置：绕过自动预算/退避，
 // 但仍记录尝试。注册请求只发一次，不走通用重试——响应丢失时
 // 原样重发可能在服务端多注册一台身份。
-func (c *Client) registerUnifiedLocked(ctx context.Context, p *DeviceProfile, manual bool) error {
+func (c *Client) registerIdentityLocked(ctx context.Context, p *DeviceProfile, manual bool) error {
 	now := c.clock()
 	ensureIdentityState(p, now)
 	st := p.State
@@ -299,13 +298,20 @@ func (c *Client) registerUnifiedLocked(ctx context.Context, p *DeviceProfile, ma
 	}
 	pruneRegistrationAttempts(st, now)
 	st.RegistrationAttempts = append(st.RegistrationAttempts, now.UnixMilli())
-	st.Registration = registrationUnifiedEnriched
+	st.Registration = registrationCatalog
 	if err := c.profileStore.Save(ctx, p); err != nil {
 		return err
 	}
 
-	dev := c.deviceOf(p)
-	body, err := protocol.BuildPlaybackRegisterBody(protocol.RegisterIdentity{
+	// 注册形状恢复为统一改造前的目录注册（log5-applog-lq +
+	// BuildRegisterBody + Xiaomi 默认画像）：v1.0.8 把旧播放注册
+	// 形状拿来当唯一身份后，用户手机 video_detail/选集被
+	// 110001 拒绝；目录形状新身份探针实证本地播放 playerV1
+	// 通道立即发放（probe-registration-shape.txt），单身份可
+	// 同时服务目录与播放，不再需要第二台播放身份。
+	dev := c.device
+	p.Device = &dev
+	body, err := protocol.BuildRegisterBody(protocol.RegisterIdentity{
 		CDID: p.CDID, OpenUDID: p.OpenUDID, ClientUDID: p.ClientUDID, OAID: p.OAID, ReqID: p.ReqID,
 		Device: dev,
 	}, now)
@@ -316,25 +322,19 @@ func (c *Client) registerUnifiedLocked(ctx context.Context, p *DeviceProfile, ma
 		return c.noteRegistrationFailureLocked(ctx, p, ErrSignerUnavailable)
 	}
 	q := url.Values{}
+	q.Set("req_id", p.ReqID)
 	q.Set("tt_data", "a")
-	q.Set("cronet_version", "8d40f833_2026-03-03")
-	q.Set("ttnet_version", "4.2.243.31-douyin")
-	q.Set("use_store_region_cookie", "1")
 	headers := map[string]string{
-		"User-Agent":                fmt.Sprintf("%s/72232 (Linux; U; Android %s; zh_CN; %s; Build/%s)", protocol.Package, dev.OSVersion, dev.Model, dev.Build),
-		"Accept":                    "application/json",
+		"User-Agent":                protocol.UserAgent(dev),
 		"Content-Type":              "application/octet-stream;tt-data=a",
 		"log-encode-type":           "gzip",
-		"x-ss-dp":                   protocol.AID,
-		"x-ss-req-ticket":           strconv.FormatInt(now.UnixMilli(), 10),
-		"x-vc-bdturing-sdk-version": "4.0.3.cn",
-		"lc":                        "101",
 		"sdk-version":               "2",
 		"passport-sdk-version":      "5051452",
-		"x-neptune":                 "-8|50:51:59:30:40:47:49:39",
+		"x-vc-bdturing-sdk-version": "4.0.3.cn",
+		"x-ss-dp":                   protocol.AID,
 		"X-SS-STUB":                 protocol.ContentMD5(body),
 	}
-	raw, cookies, err := c.doOnce(ctx, "POST", c.unifiedRegisterOrigin()+protocol.PathRegister+"?"+q.Encode(), headers, body, 0)
+	raw, cookies, err := c.doOnce(ctx, "POST", c.registerOrigin+protocol.PathRegister+"?"+q.Encode(), headers, body, 0)
 	if err != nil {
 		return c.noteRegistrationFailureLocked(ctx, p, err)
 	}

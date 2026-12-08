@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/beilunyang/openhongguo/internal/protocol"
 	"github.com/beilunyang/openhongguo/internal/protocol/sign"
@@ -22,7 +23,7 @@ type EpisodeOptions struct {
 // GetSeries 加载一部短剧的详情。
 func (c *Client) GetSeries(ctx context.Context, seriesID string) (*model.Series, error) {
 	return withVideoDetailIdentityGuard(ctx, c, func(ctx context.Context) (*model.Series, error) {
-		series, _, err := c.seriesDetail(ctx, seriesID)
+		series, _, err := c.seriesDetailOrMulti(ctx, seriesID)
 		return series, err
 	})
 }
@@ -126,7 +127,7 @@ func (c *Client) ListEpisodes(ctx context.Context, seriesID string, opts Episode
 		if opts.Cursor != "" || opts.PageSize < 0 {
 			return nil, fmt.Errorf("episode pagination is not verified")
 		}
-		_, episodes, err := c.seriesDetail(ctx, seriesID)
+		_, episodes, err := c.seriesDetailOrMulti(ctx, seriesID)
 		if err != nil {
 			return nil, err
 		}
@@ -135,6 +136,65 @@ func (c *Client) ListEpisodes(ctx context.Context, seriesID string, opts Episode
 		}
 		return &Page[model.Episode]{Items: episodes}, nil
 	})
+}
+
+// seriesDetailOrMulti 先走 video_detail；该端点对新身份/部分
+// 出口会回 110001 device_rejected（目录形状与旧播放形状新
+// 身份探针均复现，multi_video_detail 同身份立即给全集，见
+// probe-registration-shape.txt）。被拒时同身份换路由走
+// multi_video_detail 取详情+选集，绝不换身份；拒绝状态内存
+// 冷却 30 分钟，冷却内直走 multi。multi 也失败时返回
+// video_detail 的原始错误，供上层友好映射/手动重置引导。
+func (c *Client) seriesDetailOrMulti(ctx context.Context, seriesID string) (*model.Series, []model.Episode, error) {
+	if c.videoDetailDownUntilMs.Load() > c.clock().UnixMilli() {
+		if series, episodes, err := c.multiSeriesDetail(ctx, seriesID); err == nil {
+			return series, episodes, nil
+		}
+	}
+	series, episodes, err := c.seriesDetail(ctx, seriesID)
+	if err == nil {
+		c.videoDetailDownUntilMs.Store(0)
+		return series, episodes, nil
+	}
+	var codeErr *CodeError
+	if !(errors.As(err, &codeErr) && codeErr.Code == 110001) && !errors.Is(err, ErrDeviceRejected) {
+		return series, episodes, err
+	}
+	mSeries, mEpisodes, mErr := c.multiSeriesDetail(ctx, seriesID)
+	if mErr != nil {
+		return series, episodes, err
+	}
+	c.videoDetailDownUntilMs.Store(c.clock().Add(30 * time.Minute).UnixMilli())
+	return mSeries, mEpisodes, nil
+}
+
+func (c *Client) multiSeriesDetail(ctx context.Context, seriesID string) (*model.Series, []model.Episode, error) {
+	d, err := c.GetSeriesDetailV1(ctx, seriesID)
+	if err != nil {
+		return nil, nil, err
+	}
+	series, episodes := d.Series, d.Episodes
+	if series != nil && series.ContentType == model.ContentAlbum && len(episodes) == 0 {
+		if araw, aerr := c.albumRaw(ctx, seriesID); aerr == nil {
+			if album, aeps, perr := protocol.ParseAlbumUGC(araw, seriesID); perr == nil && len(aeps) > 0 {
+				episodes = aeps
+				if series.EpisodeCount == 0 {
+					series.EpisodeCount = len(aeps)
+				}
+				if series.Platform == model.PlatformUnknown {
+					series.Platform = model.PlatformUGCVideo
+				}
+				if series.CoverURL == "" {
+					series.CoverURL = album.CoverURL
+				}
+				if series.Description == "" {
+					series.Description = album.Description
+				}
+			}
+		}
+	}
+	c.noteEpisodeContentTypes(episodes)
+	return series, episodes, nil
 }
 
 func (c *Client) seriesDetail(ctx context.Context, seriesID string) (*model.Series, []model.Episode, error) {

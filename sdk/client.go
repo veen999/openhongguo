@@ -44,10 +44,7 @@ type Client struct {
 	registerOrigin string
 	distOrigin     string
 	// device 是调用方显式指定的新身份设备（Options.Device）；
-	// deviceExplicit 为假时新统一身份用 playbackDevice 画像，
-	// 与稀疏播放签名的 medusa/查询模板一致。
-	device         model.Device
-	deviceExplicit bool
+	device model.Device
 	// retryAttempts 是单个请求最多执行的次数（1 表示不重试）。
 	// 注册请求不走通用重试，避免响应丢失时重复注册。
 	retryAttempts int
@@ -55,6 +52,10 @@ type Client struct {
 	// identityFailureStreak 是其失败连击的内存镜像。
 	identityLoadedKey     string
 	identityFailureStreak atomic.Int32
+	// videoDetailDownUntilMs 是 video_detail 被 110001 拒绝后的
+	// 内存冷却截止（毫秒）：冷却内详情/选集直走 multi_video_detail
+	// 兜底，不反复打被拒端点给身份加压。
+	videoDetailDownUntilMs atomic.Int64
 	// statePersistMu/Timer 防抖保存通道健康与本地判定。
 	statePersistMu    sync.Mutex
 	statePersistTimer *time.Timer
@@ -189,7 +190,6 @@ func NewClient(opts Options) (*Client, error) {
 	}
 	c := &Client{
 		device:          opts.Device.OrDefault(),
-		deviceExplicit:  opts.Device != model.Device{},
 		retryAttempts:   attempts,
 		probationWindow: probation,
 		transport:       transport, profileStore: opts.ProfileStore,
@@ -425,14 +425,11 @@ func (c *Client) ensureSearchGuest(ctx context.Context) (*DeviceProfile, error) 
 	return c.loadOrRegister(ctx)
 }
 
-// newIdentityDevice 是首次注册/手动重置时新统一身份的设备画像：
-// 调用方显式指定时用其设备，否则用与稀疏播放签名模板一致的
-// Redmi 画像，使注册、目录查询、UA 与 medusa 尽量同源。
+// newIdentityDevice 是首次注册/手动重置时新身份的设备画像：
+// 目录注册形状的默认画像（model.DefaultDevice，Xiaomi 14），
+// 与注册体、目录查询和 UA 同源；调用方显式指定时用其设备。
 func (c *Client) newIdentityDevice() model.Device {
-	if c.deviceExplicit {
-		return c.device
-	}
-	return playbackDevice()
+	return c.device
 }
 
 func (c *Client) loadOrRegister(ctx context.Context) (*DeviceProfile, error) {
@@ -478,7 +475,7 @@ func (c *Client) loadOrRegister(ctx context.Context) (*DeviceProfile, error) {
 		ensureIdentityState(p, c.clock())
 		manual = p.State.ManualResetPending
 	}
-	if err := c.registerUnifiedLocked(ctx, p, manual); err != nil {
+	if err := c.registerIdentityLocked(ctx, p, manual); err != nil {
 		return nil, err
 	}
 	return p, nil

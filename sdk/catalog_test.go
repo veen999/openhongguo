@@ -437,7 +437,7 @@ func assertAnonymousWire(t *testing.T, seen []captured) {
 			}
 		case protocol.PathSearch:
 			searched = true
-			if !strings.HasPrefix(hit.RawQuery, "iid=") || !strings.Contains(hit.RawQuery, "resolution=1280*2772") || strings.Contains(hit.RawQuery, " ") {
+			if !strings.HasPrefix(hit.RawQuery, "iid=") || !strings.Contains(hit.RawQuery, "resolution=1200*2670") || strings.Contains(hit.RawQuery, " ") {
 				t.Fatalf("search query was re-encoded")
 			}
 			q, _ := url.ParseQuery(hit.RawQuery)
@@ -1473,7 +1473,7 @@ func TestDeviceIsRegisteredStoredAndPresented(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantUA := "com.phoenix.read/74516 (Linux; U; Android 11; zh_CN; 21051182C; Build/RKQ1.200826.002; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)"
-	wantRegisterUA := "com.phoenix.read/72232 (Linux; U; Android 11; zh_CN; 21051182C; Build/RKQ1.200826.002)"
+	wantRegisterUA := wantUA // 目录注册形状：注册 UA 与目录请求同为 74516 Cronet 形
 	if reqs[0].path != protocol.PathRegister || reqs[0].ua != wantRegisterUA {
 		t.Fatalf("register = %+v", reqs[0])
 	}

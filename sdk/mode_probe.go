@@ -25,8 +25,9 @@ type SigningModeProbe struct {
 // 链路级口径下本地检测跑满 128 秒且确认按钮被检测锁死，用户实测
 // 痛斥后改为快速口径）。
 //
-//   - 本地：在统一身份上顺序单发至多两条关键通道（持久首选 +
-//     对照通道），任一出模型即可用，预算 15 秒封顶。测到可用记
+//   - 本地：在统一身份上顺序单发真实链头部三条关键通道
+//     （v5/playerV1/tabMulti，持久首选置前），任一出模型即
+//     可用，预算 25 秒封顶（与真实本地尝试 20 秒同量级）。测到可用记
 //     「可用」判定；测不到不下「不可用」结论（可能只是试用期/通
 //     道轮换），只触发后台顺序复核去定判定。
 //   - unidbg：临时把生效方式切到 unidbg 跑一遍取址链（传输层重
@@ -44,7 +45,7 @@ func (c *Client) ProbeSigningMode(ctx context.Context, mode string) SigningModeP
 	case "frida":
 		modeID, res.Mode = SigningModeFrida, "frida"
 	}
-	budget := 15 * time.Second
+	budget := 25 * time.Second
 	switch modeID {
 	case SigningModeUnidbg, SigningModeFrida:
 		budget = 45 * time.Second

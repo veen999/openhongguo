@@ -48,7 +48,8 @@ type IdentityState struct {
 	Schema int `json:"schema,omitempty"`
 	// Registration 标记这台身份的注册形态：legacy-catalog 是升级前
 	// 已存在的目录身份（原地复用，绝不因升级自动重注册）；
-	// unified-enriched 是首次安装或用户手动重置后注册的统一身份。
+	// catalog 是首次安装或用户手动重置后按目录形状注册的身份；
+	// unified-enriched 是 v1.0.8 短暂使用的旧播放注册形状存量。
 	Registration string `json:"registration,omitempty"`
 	RegisteredAt int64  `json:"registered_at,omitempty"`
 	// ManualResetPending 表示用户已在「我的」明确要求重置，但注册

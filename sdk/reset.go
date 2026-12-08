@@ -32,7 +32,7 @@ func withNoAutoReset(ctx context.Context) context.Context {
 }
 
 // ResetDevice 是唯一的主动换身份入口，只能由用户明确触发：
-// 丢弃当前匿名身份并注册一台新的统一身份。注册尝试历史保留
+// 丢弃当前匿名身份并注册一台新的目录形状身份。注册尝试历史保留
 // 在新档案里（自动注册预算不因手动重置清零），但手动重置本身
 // 不受预算/退避阻挡。注册失败时新档案保留
 // ManualResetPending，后续请求可继续完成这一次用户授权的注册，
@@ -49,7 +49,7 @@ func (c *Client) ResetDevice(ctx context.Context) error {
 		ensureIdentityState(old, c.clock())
 		preserved = &IdentityState{
 			Schema:               identityStateSchema,
-			Registration:         registrationUnifiedEnriched,
+			Registration:         registrationCatalog,
 			ManualResetPending:   true,
 			RegistrationAttempts: append([]int64(nil), old.State.RegistrationAttempts...),
 			RegistrationFailures: old.State.RegistrationFailures,
@@ -61,7 +61,7 @@ func (c *Client) ResetDevice(ctx context.Context) error {
 	if preserved == nil {
 		preserved = &IdentityState{
 			Schema:             identityStateSchema,
-			Registration:       registrationUnifiedEnriched,
+			Registration:       registrationCatalog,
 			ManualResetPending: true,
 		}
 	}
@@ -95,7 +95,7 @@ func (c *Client) ResetDevice(ctx context.Context) error {
 		c.effSignMode.Store(SigningModeLocal)
 	}
 
-	if err := c.registerUnifiedLocked(ctx, p, true); err != nil {
+	if err := c.registerIdentityLocked(ctx, p, true); err != nil {
 		return err
 	}
 	c.resetter.gen++
