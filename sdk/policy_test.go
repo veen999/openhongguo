@@ -123,7 +123,9 @@ func TestPolicyProbeSwitchesBackToLocal(t *testing.T) {
 	if got := c.EffectiveSigningMode(); got != "unidbg" {
 		t.Fatalf("setup: effective = %q, want unidbg", got)
 	}
-	// 本地 v5 通道恢复：远程再成功一次，后台探测应把生效方式切回本地。
+	// 本地 v5 通道恢复：探测冷却已过后远程再成功一次，后台顺序
+	// 探测应把生效方式切回本地。
+	c.lastLocalProbeAtMs.Store(0)
 	fake.serveV5.Store(true)
 	if pb, _ := c.ResolvePlayback(ctx, policyEpisodeID, PlaybackOptions{}); pb == nil {
 		t.Fatal("remote resolve should still succeed")
@@ -207,7 +209,8 @@ func TestSetSigningModeAutoKeepsAnchorAndProbe(t *testing.T) {
 	if got := c.signingMode(); got != SigningModeLocal {
 		t.Fatalf("anchor changed by auto sync: %d", got)
 	}
-	// 锚点仍是本地 → 远程成功后仍会探活，本地恢复即切回。
+	// 锚点仍是本地 → 探测冷却已过后远程成功仍会探活，本地恢复即切回。
+	c.lastLocalProbeAtMs.Store(0)
 	fake.serveV5.Store(true)
 	if pb, _ := c.ResolvePlayback(ctx, policyEpisodeID, PlaybackOptions{}); pb == nil {
 		t.Fatal("remote resolve should succeed")
@@ -276,13 +279,13 @@ func TestPolicyProbationRecoversViaBackgroundConfirm(t *testing.T) {
 	t.Fatalf("effective = %q, want local after background probation recovery", c.EffectiveSigningMode())
 }
 
-func TestStartupProbePreFlipsWhenConfirmedDown(t *testing.T) {
+func TestSequentialProbePreFlipsWhenConfirmedDown(t *testing.T) {
 	disableProbation(t)
 	fake := &policyFake{}
 	c := policyTestClient(t, fake)
 	c.SetSigningMode("local")
-	// 启动式齐射探测全灭 → 后台完整复核确认全灭 → 生效方式预切到
-	// unidbg（锚点仍是本地）。
+	// 顺序探测至多两条关键通道全灭 → 后台顺序复核确认全灭 →
+	// 生效方式预切到 unidbg（锚点仍是本地），不换身份。
 	results := c.ProbePlaybackChannels(context.Background())
 	for name, alive := range results {
 		if alive {
@@ -299,5 +302,5 @@ func TestStartupProbePreFlipsWhenConfirmedDown(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("effective = %q, want unidbg after confirmed-down startup probe", c.EffectiveSigningMode())
+	t.Fatalf("effective = %q, want unidbg after confirmed-down sequential probe", c.EffectiveSigningMode())
 }

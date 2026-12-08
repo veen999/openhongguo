@@ -45,23 +45,20 @@ type Options struct {
 	// 读取（短剧筛选和活动榜单），APIOrigin 的默认主机不提供这些接口。
 	// 为空时使用 App 自己的 API 主机。
 	DistributionOrigin string
-	// Device 是新匿名档案注册时使用的手机，普通接口继续出示它。
-	// V5 播放接口也出示这台手机，只是版本号用 7.4.3.32（和 App 一致）。
-	// 零值字段取 model.DefaultDevice（Android 14 上的 Xiaomi 14，
-	// 小米应用商店渠道）。档案会保留注册时的设备，
-	// 所以修改此项只影响之后注册的档案，包括设备重置之后。
+	// Device 是新统一匿名身份注册时使用的手机，目录与播放接口
+	// 都出示它。零值表示使用与稀疏播放签名模板一致的默认画像；
+	// 显式设置时零值字段取 model.DefaultDevice 补齐。档案会保留
+	// 注册时的设备，所以修改此项只影响之后首次注册或用户手动
+	// 重置注册的身份，绝不改变已有身份。
 	Device model.Device
 	// RetryAttempts 限定可重试失败（限流、传输、5xx）时单个请求最多执行几次。
 	// 0 或 1 表示不重试。
 	RetryAttempts int
-	// DeviceResets 限定一次调用最多换几台新的匿名设备。服务端拒绝当前设备
-	// （ErrDeviceRejected），或 V5 重签重试和旧播放接口都未取得结果
-	// （ErrAnonymousLimited）时，
-	// 客户端丢弃当前设备、注册一台新设备，再重新执行这次调用。
-	// nil 表示默认的 2 次；sdk.Int(0) 表示关闭，交给调用方自己调用 ResetDevice。
-	// 换设备会覆盖 ProfileStore 里保存的档案，并通过 Logger 记一行日志。
+	// DeviceResets 已废弃并忽略。按用户规则，客户端永不自动换
+	// 匿名身份：失败只同身份重试、换路由、冷却，或提示用户到
+	// 「我的」手动调用 ResetDevice。保留字段只为兼容旧调用方。
 	DeviceResets *int
-	// ProbationWindow 是新播放身份的平台试用期时长：本地取址全链失
+	// ProbationWindow 是新统一身份的平台试用期时长：本地取址全链失
 	// 败后的多通道复核中，当前身份年龄不足该时长时全灭结论不可信，
 	// 复核会在同一身份上间隔复探到年龄达标再下结论。0 表示默认
 	// 75 秒；负值关闭试用期复探（第一轮全灭即按确认处理）。

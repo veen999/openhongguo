@@ -39,7 +39,7 @@ type DanmakuOptions struct {
 //
 // 请求就是官方播放器读取弹幕的评论列表调用。弹幕不带发送者的身份。
 func (c *Client) ListDanmaku(ctx context.Context, seriesID, episodeID string, opts DanmakuOptions) (*model.DanmakuPage, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.DanmakuPage, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.DanmakuPage, error) {
 		if !validID(seriesID) {
 			return nil, fmt.Errorf("invalid series ID")
 		}

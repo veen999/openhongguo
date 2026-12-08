@@ -33,9 +33,6 @@ const (
 // Client 也可以并发使用。
 type Client struct {
 	guestMu        sync.Mutex
-	playbackMu     sync.Mutex
-	playbackProf   *DeviceProfile
-	playbackRegAt  time.Time
 	transport      Transport
 	profileStore   ProfileStore
 	signer         Signer
@@ -46,12 +43,24 @@ type Client struct {
 	apiOrigin      string
 	registerOrigin string
 	distOrigin     string
-	// device 是新档案注册时使用的设备（Options.Device）。
-	device model.Device
+	// device 是调用方显式指定的新身份设备（Options.Device）；
+	// deviceExplicit 为假时新统一身份用 playbackDevice 画像，
+	// 与稀疏播放签名的 medusa/查询模板一致。
+	device         model.Device
+	deviceExplicit bool
 	// retryAttempts 是单个请求最多执行的次数（1 表示不重试）。
+	// 注册请求不走通用重试，避免响应丢失时重复注册。
 	retryAttempts int
-	// deviceResets 是一次调用最多换几台新设备（0 表示不换）。
-	deviceResets int
+	// identityLoadedKey 标记已装入内存的持久化身份状态；
+	// identityFailureStreak 是其失败连击的内存镜像。
+	identityLoadedKey     string
+	identityFailureStreak atomic.Int32
+	// statePersistMu/Timer 防抖保存通道健康与本地判定。
+	statePersistMu    sync.Mutex
+	statePersistTimer *time.Timer
+	// lastLocalProbeAtMs 是上次后台本地探测开始时刻（持久化），
+	// 限制探测频率，冷启动不齐射、不反复扫通道。
+	lastLocalProbeAtMs atomic.Int64
 	// probationWindow 是本地复核采用的试用期时长（构造时由
 	// Options.ProbationWindow 或默认 probationTargetAge 定版）。
 	probationWindow time.Duration
@@ -160,10 +169,9 @@ func NewClient(opts Options) (*Client, error) {
 	if attempts <= 0 {
 		attempts = 1
 	}
-	resets := defaultDeviceResets
-	if opts.DeviceResets != nil {
-		resets = max(*opts.DeviceResets, 0)
-	}
+	// Options.DeviceResets 已废弃并忽略：自动换身份按用户规则
+	// 彻底移除，任何取值都不会触发自动注册。
+	_ = opts.DeviceResets
 	probation := opts.ProbationWindow
 	if probation == 0 {
 		probation = probationTargetAge
@@ -181,8 +189,8 @@ func NewClient(opts Options) (*Client, error) {
 	}
 	c := &Client{
 		device:          opts.Device.OrDefault(),
+		deviceExplicit:  opts.Device != model.Device{},
 		retryAttempts:   attempts,
-		deviceResets:    resets,
 		probationWindow: probation,
 		transport:       transport, profileStore: opts.ProfileStore,
 		signer:         opts.Signer,
@@ -293,7 +301,7 @@ func (c *Client) doOnce(ctx context.Context, method, rawURL string, headers map[
 	if c.logger != nil {
 		c.logger.Printf("HTTP %s %s -> %d", method, protocol.RedactedURL(req.URL), statusOf(resp))
 	}
-	raw, err := readAnonymous(resp)
+	raw, err := readAnonymousForPath(resp, requestPath(req.URL))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -307,7 +315,24 @@ func statusOf(resp *Response) int {
 	return resp.StatusCode
 }
 
+func requestPath(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return u.Path
+}
+
 func readAnonymous(resp *Response) ([]byte, error) {
+	return readAnonymousForPath(resp, "")
+}
+
+// readAnonymousForPath 按端点分类业务码。110001 只在
+// video_detail 上被实证为身份拒绝（2026-12-04）；其它端点
+// （猜你喜欢、相关作品、评论、配置等）一律降级为未知错误，
+// 失败降级处理，绝不据此换身份或提示重置。BaseResp
+// 263175/263176 是确定的设备/安装拒绝。
+func readAnonymousForPath(resp *Response, path string) ([]byte, error) {
 	if resp == nil {
 		return nil, fmt.Errorf("%w: nil response", ErrTransport)
 	}
@@ -333,15 +358,19 @@ func readAnonymous(resp *Response) ([]byte, error) {
 			if protocol.AuthCode(code, message) {
 				return nil, ErrAuthenticationRequired
 			}
-			return nil, &CodeError{Message: message, Kind: protocol.Classify(0, message)}
+			return nil, &CodeError{Message: message, Kind: protocol.Classify(0, message), HTTPStatus: resp.StatusCode, Path: path}
 		}
 		kind := protocol.Classify(n, message)
+		if n == 110001 && path == protocol.PathSeries {
+			kind = protocol.KindDeviceRejected
+		}
 		return nil, &CodeError{
 			Code: n, Name: protocol.CodeName(n), Message: message, Kind: kind,
+			HTTPStatus: resp.StatusCode, Path: path,
 		}
 	}
 	if status := protocol.BaseStatus(body); protocol.DeviceRejected(status) {
-		return nil, &CodeError{Code: status, Name: "DEVICE_REJECTED", Kind: protocol.KindDeviceRejected}
+		return nil, &CodeError{Code: status, Name: "DEVICE_REJECTED", Kind: protocol.KindDeviceRejected, HTTPStatus: resp.StatusCode, Path: path}
 	}
 	return body, nil
 }
@@ -380,88 +409,76 @@ func refuseCredentialHeaders(headers map[string]string) error {
 	return nil
 }
 
+// ensureGuest 返回持久化的统一匿名身份。已有身份（包括升级前
+// 的旧目录身份）原地复用，绝不因缺 ttreq、接口失败或升级而
+// 自动重注册；只有从未注册成功、或用户已手动重置但注册未完成
+// 时才注册。
 func (c *Client) ensureGuest(ctx context.Context) (*DeviceProfile, error) {
-	return c.loadOrRegister(ctx, false)
+	return c.loadOrRegister(ctx)
 }
 
-// ensureSearchGuest 在已保存的游客没有 ttreq 时重新注册。
-// 注册响应设置了 cookie 却缺少 ttreq，视为错误。注册响应不带 cookie 时，
-// ticket 留空，这样 fixture 调用无需游客 cookie 也能搜索。
+// ensureSearchGuest 与 ensureGuest 相同：目录与播放共用一台
+// 身份。旧实现会在已保存身份缺 ttreq 时自动重注册——那等于
+// 自动换身份，已按用户规则移除；缺 cookie 时原样使用现有身份，
+// 持续失败走手动重置提示。
 func (c *Client) ensureSearchGuest(ctx context.Context) (*DeviceProfile, error) {
-	return c.loadOrRegister(ctx, true)
+	return c.loadOrRegister(ctx)
 }
 
-func (c *Client) loadOrRegister(ctx context.Context, needTicket bool) (*DeviceProfile, error) {
+// newIdentityDevice 是首次注册/手动重置时新统一身份的设备画像：
+// 调用方显式指定时用其设备，否则用与稀疏播放签名模板一致的
+// Redmi 画像，使注册、目录查询、UA 与 medusa 尽量同源。
+func (c *Client) newIdentityDevice() model.Device {
+	if c.deviceExplicit {
+		return c.device
+	}
+	return playbackDevice()
+}
+
+func (c *Client) loadOrRegister(ctx context.Context) (*DeviceProfile, error) {
 	c.guestMu.Lock()
 	defer c.guestMu.Unlock()
 	p, err := c.profileStore.Load(ctx)
 	if err != nil && !errors.Is(err, ErrProfileNotFound) {
 		return nil, err
 	}
-	if p != nil && p.Device == nil {
-		// 在保存设备之前创建的档案，从此固定使用客户端的设备，
-		// 这样它的机型不会在不同运行之间变化。
-		d := c.device
-		p.Device = &d
-		if err = c.profileStore.Save(ctx, p); err != nil {
-			return nil, err
+	if guestReady(p) {
+		changed := false
+		if p.Device == nil {
+			// 旧档案没有设备字段：固定采用客户端设备，避免机型
+			// 在不同运行之间变化；身份 id 本身不变。
+			d := c.device
+			p.Device = &d
+			changed = true
 		}
-	}
-	if guestReady(p) && (!needTicket || p.TTReq != "") {
+		if ensureIdentityState(p, c.clock()) {
+			changed = true
+		}
+		if changed {
+			if err := c.profileStore.Save(ctx, p); err != nil {
+				return nil, err
+			}
+		}
+		c.hydrateIdentityStateLocked(p)
 		return p, nil
 	}
+	manual := false
 	if p == nil {
 		p, err = NewAnonymousDeviceProfile(nil, c.clock)
 		if err != nil {
 			return nil, err
 		}
-		d := c.device
-		p.Device = &d
-		if err = c.profileStore.Save(ctx, p); err != nil {
-			return nil, err
+		dev := c.newIdentityDevice()
+		p.Device = &dev
+	} else {
+		if p.Device == nil {
+			dev := c.newIdentityDevice()
+			p.Device = &dev
 		}
+		ensureIdentityState(p, c.clock())
+		manual = p.State.ManualResetPending
 	}
-	body, err := protocol.BuildRegisterBody(protocol.RegisterIdentity{
-		CDID: p.CDID, OpenUDID: p.OpenUDID, ClientUDID: p.ClientUDID, OAID: p.OAID, ReqID: p.ReqID,
-		Device: *p.Device,
-	}, c.clock())
-	if err != nil {
-		return nil, err
-	}
-	if len(body) < 6 || body[0] != 0x74 || body[1] != 0x63 {
-		return nil, ErrSignerUnavailable
-	}
-	q := url.Values{}
-	// bdinstall.a1.k 先加上 req_id，加密的注册请求体再追加 tt_data=a。
-	q.Set("req_id", p.ReqID)
-	q.Set("tt_data", "a")
-	headers := map[string]string{
-		"User-Agent":                protocol.UserAgent(*p.Device),
-		"Content-Type":              "application/octet-stream;tt-data=a",
-		"log-encode-type":           "gzip",
-		"sdk-version":               "2",
-		"passport-sdk-version":      "5051452",
-		"x-vc-bdturing-sdk-version": "4.0.3.cn",
-		"x-ss-dp":                   protocol.AID,
-	}
-	// X-SS-STUB 是请求体的可移植 MD5。它会被发送，但从不写入日志。
-	headers["X-SS-STUB"] = protocol.ContentMD5(body)
-	raw, cookies, err := c.do(ctx, "POST", c.registerOrigin, protocol.PathRegister, q, headers, body)
-	if err != nil {
-		return nil, err
-	}
-	registered, err := protocol.ParseRegister(raw)
-	if err != nil {
-		return nil, err
-	}
-	p.DeviceID = registered.DeviceID
-	p.InstallID = registered.InstallID
-	p.DeviceToken = registered.DeviceToken
-	applyGuestCookies(p, cookies)
-	if needTicket && len(cookies) > 0 && p.TTReq == "" {
-		return nil, fmt.Errorf("%w: guest ticket missing", ErrAnonymousLimited)
-	}
-	if err := c.profileStore.Save(ctx, p); err != nil {
+	if err := c.registerUnifiedLocked(ctx, p, manual); err != nil {
 		return nil, err
 	}
 	return p, nil

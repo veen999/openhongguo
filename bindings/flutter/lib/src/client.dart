@@ -149,7 +149,7 @@ class ClientOptions {
     this.registerOrigin,
     this.distributionOrigin,
     this.retryAttempts = 3,
-    this.deviceResets = 2,
+    this.deviceResets = 0,
     this.device,
     this.signerUrl,
     this.signerToken,
@@ -316,7 +316,7 @@ class OpenhongguoClient {
     );
   }
 
-  /// 丢弃当前匿名设备，下次请求时重新注册。
+  /// 用户手动重置匿名身份并立即注册新统一身份；只能由用户明确触发。
   Future<void> resetDevice() => _call('resetDevice');
 
   /// 沿着游标逐部返回书城频道的剧，去掉跨页重复。

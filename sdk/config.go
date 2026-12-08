@@ -45,7 +45,7 @@ type ConfigSnapshot struct {
 // 败：拿到的键照常生效，ab_result 也失败时返回错误且不更新快
 // 照。每次拉取与上一份快照比对，关键键变化写日志。
 func (c *Client) FetchConfigSnapshot(ctx context.Context) (*ConfigSnapshot, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*ConfigSnapshot, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*ConfigSnapshot, error) {
 		p, err := c.ensureSearchGuest(ctx)
 		if err != nil {
 			return nil, err

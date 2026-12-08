@@ -52,11 +52,11 @@ const (
 // cell/change 页组成。带游标时只加载下一个 cell/change 页。
 func (c *Client) Discover(ctx context.Context, opts DiscoverOptions) (*Page[model.SeriesSummary], error) {
 	if opts.Cursor != "" {
-		// 续页游标绑旧设备的会话：换设备重试必然再失败（且白耗
-		// 注册次数），失败原样上抛，调用方丢游标重拉第一页。
+		// 续页游标绑定建立会话时的身份：失败原样上抛、不累计
+		// 身份异常，调用方丢游标以同一身份重拉第一页。
 		ctx = context.WithValue(ctx, noAutoResetKey{}, true)
 	}
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*Page[model.SeriesSummary], error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*Page[model.SeriesSummary], error) {
 		channel, err := protocol.ResolveDiscoverChannel(opts.Channel)
 		if err != nil {
 			return nil, err
@@ -159,7 +159,7 @@ func mergeSeries(base, extra []model.SeriesSummary) []model.SeriesSummary {
 
 // Search 搜索短剧，可以按真人剧、漫剧等筛选。
 func (c *Client) Search(ctx context.Context, query string, opts SearchOptions) (*Page[model.SeriesSummary], error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*Page[model.SeriesSummary], error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*Page[model.SeriesSummary], error) {
 		if query == "" {
 			return nil, fmt.Errorf("missing search query")
 		}
@@ -350,7 +350,7 @@ func (p *Pager) Seen() int { return len(p.seen) }
 // GET /reading/bookapi/search/suggest/v:version/。响应结构按宽松方式解析，
 // 因为不同 app 版本的列表名不同。
 func (c *Client) Suggest(ctx context.Context, prefix string) ([]model.Suggestion, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]model.Suggestion, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) ([]model.Suggestion, error) {
 		prefix = strings.TrimSpace(prefix)
 		if prefix == "" {
 			return nil, fmt.Errorf("missing search prefix")
@@ -376,7 +376,7 @@ func (c *Client) Suggest(ctx context.Context, prefix string) ([]model.Suggestion
 // search_source 和 tab_name。响应不是热搜数据，
 // 而是“书名”/“主角”/“作者”/“书籍类型”这类占位提示。
 func (c *Client) SearchCues(ctx context.Context) ([]string, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]string, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) ([]string, error) {
 		p, err := c.ensureSearchGuest(ctx)
 		if err != nil {
 			return nil, err
@@ -398,7 +398,7 @@ func (c *Client) SearchCues(ctx context.Context) ([]string, error) {
 // 其中的行位于一个 Lynx cell 的 lynx_data 中（2026-10-24 抓包）。
 // 每个榜单只含页面展示的那几行。
 func (c *Client) HotSearch(ctx context.Context) (*model.HotSearch, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.HotSearch, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.HotSearch, error) {
 		p, err := c.ensureSearchGuest(ctx)
 		if err != nil {
 			return nil, err
@@ -434,7 +434,7 @@ type NewReleaseQuery struct {
 // target_date（2026-10-24 抓包）；匿名设备拿到的是公开日历，
 // 而不是它自己的预约列表。
 func (c *Client) NewReleases(ctx context.Context, q NewReleaseQuery) (*model.NewReleasePage, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.NewReleasePage, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.NewReleasePage, error) {
 		cur, err := protocol.DecodeShortCursor(q.Cursor)
 		if err != nil {
 			return nil, err
@@ -485,7 +485,7 @@ func (c *Client) NewReleases(ctx context.Context, q NewReleaseQuery) (*model.New
 // PublishAt 多数有确切时刻、少数只有月份时为零值）。Cursor 是上一页的
 // Cursor（空即第一页）。匿名设备可读，2026-11-24 实测 160+ 条。
 func (c *Client) Upcoming(ctx context.Context, cursor string) (*model.NewReleasePage, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.NewReleasePage, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.NewReleasePage, error) {
 		cur, err := protocol.DecodeShortCursor(cursor)
 		if err != nil {
 			return nil, err

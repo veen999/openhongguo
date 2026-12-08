@@ -208,7 +208,7 @@ func TestGuessYouLikeFirstCCFailureKeepsPlan(t *testing.T) {
 	}
 }
 
-// TestGuessYouLikeIdentityChangeRestartsSession 身份轮换后旧会话
+// TestGuessYouLikeIdentityChangeRestartsSession 用户手动重置身份后旧会话
 // （cell/session/offset/seen）作废：下一次调用重走 plan 建新
 // 会话，而不是拿旧线程在新身份下续拉只回重复批。
 func TestGuessYouLikeIdentityChangeRestartsSession(t *testing.T) {

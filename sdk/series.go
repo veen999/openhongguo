@@ -21,7 +21,7 @@ type EpisodeOptions struct {
 
 // GetSeries 加载一部短剧的详情。
 func (c *Client) GetSeries(ctx context.Context, seriesID string) (*model.Series, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.Series, error) {
+	return withVideoDetailIdentityGuard(ctx, c, func(ctx context.Context) (*model.Series, error) {
 		series, _, err := c.seriesDetail(ctx, seriesID)
 		return series, err
 	})
@@ -37,7 +37,7 @@ const seriesBatchSize = 10
 // 播放器的 multi_video_detail 读取接口为每部短剧返回与 GetSeries 相同的结构；
 // 更长的列表按 seriesBatchSize 分批请求。
 func (c *Client) GetSeriesBatch(ctx context.Context, seriesIDs []string) ([]model.SeriesDetail, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]model.SeriesDetail, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) ([]model.SeriesDetail, error) {
 		var ids []string
 		seen := map[string]bool{}
 		for _, id := range seriesIDs {
@@ -90,7 +90,7 @@ func (c *Client) GetSeriesBatch(ctx context.Context, seriesIDs []string) ([]mode
 // 详情页优先走它；端点或签名形状被平台调整时调用方回退
 // GetSeriesBatch 的 /player/ 版式。
 func (c *Client) GetSeriesDetailV1(ctx context.Context, seriesID string) (*model.SeriesDetail, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.SeriesDetail, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.SeriesDetail, error) {
 		if !validID(seriesID) {
 			return nil, fmt.Errorf("invalid series ID %q", seriesID)
 		}
@@ -122,7 +122,7 @@ func (c *Client) GetSeriesDetailV1(ctx context.Context, seriesID string) (*model
 
 // ListEpisodes 加载一部短剧的分集列表。集数从 1 开始。
 func (c *Client) ListEpisodes(ctx context.Context, seriesID string, opts EpisodeOptions) (*Page[model.Episode], error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*Page[model.Episode], error) {
+	return withVideoDetailIdentityGuard(ctx, c, func(ctx context.Context) (*Page[model.Episode], error) {
 		if opts.Cursor != "" || opts.PageSize < 0 {
 			return nil, fmt.Errorf("episode pagination is not verified")
 		}
@@ -218,7 +218,7 @@ func (c *Client) albumRaw(ctx context.Context, albumID string) ([]byte, error) {
 // 路径和请求类来自对 APK 的观察：GetVideoAlbumDetailRequest 携带 albumId、
 // seriesIds 和 needVideoDetailInfo；响应列出该合集的各季。
 func (c *Client) GetAlbum(ctx context.Context, albumID string, _ AlbumOptions) (*model.Album, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.Album, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.Album, error) {
 		raw, err := c.albumRaw(ctx, albumID)
 		if err != nil {
 			return nil, err
@@ -235,7 +235,7 @@ func (c *Client) GetAlbum(ctx context.Context, albumID string, _ AlbumOptions) (
 // 服务端返回一个通用的更多好剧 cell（show_type 401），其中的行不随该短剧而定，
 // 每次调用都会变化，也不带 session id。
 func (c *Client) SeriesRecommend(ctx context.Context, seriesID string) (*model.Recommend, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.Recommend, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.Recommend, error) {
 		if !validID(seriesID) {
 			return nil, fmt.Errorf("invalid series ID")
 		}
@@ -280,7 +280,7 @@ func (c *Client) SeriesRecommend(ctx context.Context, seriesID string) (*model.R
 // 保留合集 id 相同的那些（服务端没有发布合集 id 时，保留基础标题相同的那些）。
 // 结果按季序号排序。
 func (c *Client) Seasons(ctx context.Context, seriesID string) (*model.Album, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.Album, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.Album, error) {
 		series, err := c.GetSeries(ctx, seriesID)
 		if err != nil {
 			// 详情调用失败（video_detail 对老身份回 110001 是已知常态，

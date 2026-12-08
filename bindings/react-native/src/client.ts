@@ -149,7 +149,7 @@ export async function createClientWith(native: Native, options: ClientOptions = 
     registerOrigin,
     distributionOrigin,
     retryAttempts = 3,
-    deviceResets = 2,
+    deviceResets = 0,
     device,
     signerUrl,
     signerToken,
@@ -290,7 +290,7 @@ export class Client {
   resolvePlayback(episodeId: string): Promise<PlaybackResult> {
     return this.#invoke('resolvePlayback', episodeId);
   }
-  /** 丢弃当前匿名设备，下次请求时重新注册。 */
+  /** 用户手动重置匿名身份并立即注册新统一身份；只能由用户明确触发。 */
   async resetDevice(): Promise<void> {
     await this.#invoke('resetDevice');
   }

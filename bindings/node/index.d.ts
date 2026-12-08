@@ -199,7 +199,7 @@ export declare class Client {
   categoryLanding(categoryId: string, options?: LandingOptions): Promise<CategoryPage>;
   /** 一集的播放模型；加密剧集同时给出内容密钥。 */
   resolvePlayback(episodeId: string): Promise<PlaybackResult>;
-  /** 丢弃当前匿名设备，下次请求时重新注册。 */
+  /** 用户手动重置匿名身份并立即注册新统一身份；只能由用户明确触发。 */
   resetDevice(): Promise<void>;
   /** 沿着游标逐部返回书城频道的剧，去掉跨页重复。 */
   discoverAll(options?: DiscoverOptions, walk?: { maxPages?: number }): AsyncGenerator<SeriesSummary>;

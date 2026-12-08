@@ -15,7 +15,7 @@ import (
 const batchV5ChunkSize = 20
 
 // ResolvePlaybackBatch 批量解析多集的播放模型。优先走移动端 v5 通道
-// 一次请求多集（同一播放身份复用，不逐集注册）；批量响应未覆盖的集
+// 一次请求多集（同一统一身份复用，不逐集注册）；批量响应未覆盖的集
 // 回退到单集 ResolvePlayback 的完整通道链。批量通道的健康独立记账
 // （channel_health.go 的 v5batch）：一次空发放（空响应或零模型）后
 // 45 秒内整块跳过批量 POST、直接走单集链，不再逐块白试死通道。

@@ -437,7 +437,7 @@ func assertAnonymousWire(t *testing.T, seen []captured) {
 			}
 		case protocol.PathSearch:
 			searched = true
-			if !strings.HasPrefix(hit.RawQuery, "iid=") || !strings.Contains(hit.RawQuery, "resolution=1200*2670") || strings.Contains(hit.RawQuery, " ") {
+			if !strings.HasPrefix(hit.RawQuery, "iid=") || !strings.Contains(hit.RawQuery, "resolution=1280*2772") || strings.Contains(hit.RawQuery, " ") {
 				t.Fatalf("search query was re-encoded")
 			}
 			q, _ := url.ParseQuery(hit.RawQuery)
@@ -457,6 +457,21 @@ func assertAnonymousWire(t *testing.T, seen []captured) {
 			}
 			if hit.Header.Get("x-gorgon") == "" || hit.Header.Get("x-ss-stub") == "" {
 				t.Fatal("series signature missing")
+			}
+		case protocol.PathPlayback:
+			played = true
+			// 稀疏 v5 首选通道：gzip 体 + medusa/khronos/helios/stub，
+			// 查询模板与统一身份画像一致。
+			if hit.Header.Get("Content-Encoding") != "gzip" {
+				t.Fatal("sparse v5 body not gzipped")
+			}
+			if hit.Header.Get("x-medusa") == "" || hit.Header.Get("x-khronos") == "" ||
+				hit.Header.Get("x-helios") == "" || hit.Header.Get("x-ss-stub") == "" {
+				t.Fatal("sparse v5 signature missing")
+			}
+			q, _ := url.ParseQuery(hit.RawQuery)
+			if q.Get("device_type") != "25053RT47C" || q.Get("device_id") == "" || q.Get("iid") == "" {
+				t.Fatalf("sparse v5 query = %s", hit.RawQuery)
 			}
 		case protocol.PathPlaybackMobileV5:
 			played = true
@@ -630,9 +645,10 @@ func TestClearPlaybackReturnsPlayableStream(t *testing.T) {
 		case protocol.PathRegister:
 			_, _ = w.Write(reg)
 		case protocol.PathPlayback:
-			// 现行播放签名契约：v5 信封 x-medusa + 真 x-argus + body stub
-			// （旧代 x-gorgon 已随 2026-11-25 签名改版停发）。
-			signed = r.Header.Get("x-medusa") != "" && r.Header.Get("x-argus") != "" && r.Header.Get("x-ss-stub") != ""
+			// 现行首选播放通道是稀疏 v5：x-medusa/x-khronos/
+			// x-helios + body stub（无 x-argus/x-gorgon）。
+			signed = r.Header.Get("x-medusa") != "" && r.Header.Get("x-khronos") != "" &&
+				r.Header.Get("x-helios") != "" && r.Header.Get("x-ss-stub") != ""
 			_, _ = w.Write(clear)
 		default:
 			http.NotFound(w, r)
@@ -1457,7 +1473,8 @@ func TestDeviceIsRegisteredStoredAndPresented(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantUA := "com.phoenix.read/74516 (Linux; U; Android 11; zh_CN; 21051182C; Build/RKQ1.200826.002; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)"
-	if reqs[0].path != protocol.PathRegister || reqs[0].ua != wantUA {
+	wantRegisterUA := "com.phoenix.read/72232 (Linux; U; Android 11; zh_CN; 21051182C; Build/RKQ1.200826.002)"
+	if reqs[0].path != protocol.PathRegister || reqs[0].ua != wantRegisterUA {
 		t.Fatalf("register = %+v", reqs[0])
 	}
 	cue := reqs[len(reqs)-1]
@@ -1469,14 +1486,19 @@ func TestDeviceIsRegisteredStoredAndPresented(t *testing.T) {
 	if saved.Device == nil || saved.Device.Model != "21051182C" || !saved.Device.Pad {
 		t.Fatalf("saved device = %+v", saved.Device)
 	}
-	// A registered profile keeps its device when the client asks for another.
-	// (The fixture registration sets no guest cookie, so each client
-	// registers again; the profile's device is what it registers as.)
+	// A registered profile keeps its device when the client asks for
+	// another, and missing guest cookie never triggers re-registration:
+	// the same identity is reused as-is.
 	reqs = nil
 	if _, err := newClient(store, model.Device{Model: "OTHER"}).SearchCues(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if last := reqs[len(reqs)-1]; last.query.Get("device_type") != "21051182C" || reqs[0].ua != wantUA {
+	for _, req := range reqs {
+		if req.path == protocol.PathRegister {
+			t.Fatalf("existing identity re-registered: %+v", reqs)
+		}
+	}
+	if last := reqs[len(reqs)-1]; last.query.Get("device_type") != "21051182C" || last.ua != wantUA {
 		t.Fatalf("kept device = %+v", reqs)
 	}
 	// A profile from before devices were stored pins the client's device.

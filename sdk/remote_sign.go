@@ -57,10 +57,11 @@ func (c *Client) SetSigningMode(mode string) {
 	c.effSignMode.Store(next)
 	c.localFailCount.Store(0)
 	if next == SigningModeLocal {
-		// 用户刚改选本地：旧判定作废，后台立即复核出新判定——播放
-		// 时直接按判定走，不在播放路径上现测。
-		c.localVerdict.Store(localVerdictUnknown)
-		c.confirmLocalOrFlipAsync()
+		// 用户刚改选本地：旧判定作废，后台顺序复核出新判定——播放
+		// 时直接按判定走，不在播放路径上现测。冷启动同步同值时
+		// 已在上方早退，不会触发探测。
+		c.clearLocalVerdict()
+		c.confirmLocalOrFlipAsyncForce()
 	}
 }
 
@@ -87,10 +88,8 @@ func (c *Client) UserConfirmSigningMode(mode string) {
 	c.effSignMode.Store(next)
 	c.localFailCount.Store(0)
 	if next == SigningModeLocal {
-		c.localVerdict.Store(localVerdictUnknown)
-		c.localVerdictAtMs.Store(0)
-		c.localVerdictTTLMs.Store(0)
-		c.confirmLocalOrFlipAsync()
+		c.clearLocalVerdict()
+		c.confirmLocalOrFlipAsyncForce()
 	}
 }
 
@@ -132,9 +131,10 @@ func (c *Client) SetSigningModeAuto(mode string) {
 }
 
 // 本地可用性判定缓存（2026-11-25 播放时检测重设计，取代旧的播放
-// 路径内联复核）：判定只由后台流程与真实取址结果维护——启动齐射
-// 探测、后台完整复核（confirmLocalOrFlipAsync，含试用期复探）、远
-// 程期间的恢复探测、设置弹层的链路级检测、以及播放本身的成败。
+// 路径内联复核）：判定只由后台流程与真实取址结果维护——后台顺序
+// 复核（confirmLocalOrFlipAsync，含试用期同身份复探）、远程期间
+// 的恢复探测、设置弹层的链路级检测、以及播放本身的成败。判定
+// 与通道健康随统一身份持久化，冷启动直接复用，不做启动探测。
 // 播放路径只读判定：判定「不可用」且未过期 → 本次直接走 unidbg，
 // 本地零等待；判定「可用」→ 本地全链；判定未知 → 本地限时一试，
 // 失败立即用 unidbg 顶上并触发后台复核，绝不在播放路径上等复核。
@@ -149,9 +149,9 @@ const (
 )
 
 const (
-	localVerdictTTL          = 180 * time.Second
-	localProvisionalDownTTL  = 45 * time.Second
-	localPlayAttemptTimeout  = 20 * time.Second
+	localVerdictTTL         = 180 * time.Second
+	localProvisionalDownTTL = 45 * time.Second
+	localPlayAttemptTimeout = 20 * time.Second
 )
 
 // localVerdictFresh 返回当前判定与它是否仍在有效期内。
@@ -187,6 +187,15 @@ func (c *Client) recordLocalVerdict(alive bool) {
 			c.effSignMode.Store(SigningModeUnidbg)
 		}
 	}
+	c.schedulePersistIdentityState()
+}
+
+// clearLocalVerdict 作废本地判定并持久化（用户改选/确认本地时）。
+func (c *Client) clearLocalVerdict() {
+	c.localVerdict.Store(localVerdictUnknown)
+	c.localVerdictAtMs.Store(0)
+	c.localVerdictTTLMs.Store(0)
+	c.schedulePersistIdentityState()
 }
 
 // recordLocalProvisionalDown 记录播放单次失败的临时判定：短有效期
@@ -198,13 +207,13 @@ func (c *Client) recordLocalProvisionalDown() {
 	if c.signingMode() == SigningModeLocal {
 		c.effSignMode.Store(SigningModeUnidbg)
 	}
+	c.schedulePersistIdentityState()
 }
 
 type localConfirmKey struct{}
 
-// withLocalConfirm 标记「已在本地复核流程内」：复核内部的齐射探测
-// 全灭时不再重复触发后台复核（confirmLocalOrFlipAsync），只有应用
-// 启动探测这类独立入口才触发。
+// withLocalConfirm 标记「已在本地复核流程内」：复核内部的顺序
+// 探测全灭时不再重复触发后台复核（confirmLocalOrFlipAsync）。
 func withLocalConfirm(ctx context.Context) context.Context {
 	return context.WithValue(ctx, localConfirmKey{}, true)
 }
@@ -214,7 +223,7 @@ func inLocalConfirm(ctx context.Context) bool {
 	return v
 }
 
-// 试用期参数：新播放身份在平台试用期内整片空返，通道随身份存活时
+// 试用期参数：新统一身份在平台试用期内整片空返，通道随身份存活时
 // 长逐个解封（实测约一分钟）。身份年龄不足 probationTargetAge 时，
 // 一轮全灭说明不了本地不可用，必须在同一身份上间隔复探、等它养过
 // 试用期再下结论。做成变量以便测试调小。
@@ -223,32 +232,24 @@ var (
 	probationReprobeInterval = 10 * time.Second
 )
 
-// probeTwoChannels 在给定播放身份上顺序单发复核 tab 多集与 v5，任一
-// 拿到模型即本地可用。顺序单发是实测最可靠的确认方式：并发齐射本
-// 身会把身份打空（预加载多集齐发即是此形）。
+// probeTwoChannels 在统一身份上顺序单发至多两条关键通道（持久
+// 首选 + 对照通道），任一拿到模型即本地可用。顺序单发是实测最
+// 可靠的确认方式：并发齐射本身会把身份打空。
 func (c *Client) probeTwoChannels(ctx context.Context, p *DeviceProfile, episodeID string) bool {
-	if playback, _ := c.resolvePlaybackViaTabMulti(ctx, p, episodeID); playback != nil {
-		c.noteChannelOutcome(ctx, channelTabMulti, playback, nil)
-		return true
-	}
-	if playback, _ := c.resolvePlaybackViaMobileV5(ctx, p, episodeID); playback != nil {
-		c.noteChannelOutcome(ctx, channelV5, playback, nil)
-		return true
+	for _, name := range c.probeChannelOrder() {
+		if c.probeOneChannel(ctx, p, name, episodeID) {
+			return true
+		}
 	}
 	return false
 }
 
-// localChannelsAlive 多通道复核本地是否还有可用通道，递进确认：
-// 一、并发探测全部本地通道（ProbePlaybackChannels，结果同时刷新通
-// 道健康表）；二、并发全空时在当前播放身份上顺序单发复核 tab 多集
-// 与 v5；二·五、当前身份尚在试用期（年龄不足）时全灭不可信，在同
-// 一身份上间隔复探到年龄达标——试用期一过通道往往自己恢复，丢弃
-// 身份换新的只会把试用期从零重来；三、仍全空才丢弃播放身份、换
-// 新鲜身份复核 tab 多集。任一处拿到模型即本地可用。探测全程绕过
-// 传输层重签，测的是本地签名本身。
+// localChannelsAlive 顺序复核本地是否还有可用通道：同一统一
+// 身份上单发至多两条关键通道；身份尚在试用期时全灭不可信，
+// 间隔复探同一身份到年龄达标。绝不并发齐射，绝不丢弃/重注册
+// 身份——全灭只记本地不可用判定并切远程路由，身份原样保留，
+// 是否重置由用户决定。探测全程绕过传输层重签，测本地签名本身。
 func (c *Client) localChannelsAlive(ctx context.Context, episodeID string) bool {
-	// 预算：常规 30 秒；当前身份尚在试用期时放宽到「养到目标年龄
-	// + 常规复核余量」，让试用期复探有时间跑完。
 	budget := 30 * time.Second
 	if age := c.playbackIdentityAge(); age >= 0 && age < c.probationWindow {
 		if need := c.probationWindow - age + 45*time.Second; need > budget {
@@ -259,11 +260,6 @@ func (c *Client) localChannelsAlive(ctx context.Context, episodeID string) bool 
 	defer cancel()
 	probeCtx = withResignBypass(probeCtx)
 	probeCtx = withLocalConfirm(probeCtx)
-	for _, alive := range c.ProbePlaybackChannels(probeCtx) {
-		if alive {
-			return true
-		}
-	}
 	pb, err := c.playbackIdentity(probeCtx)
 	if err != nil {
 		return false
@@ -281,32 +277,33 @@ func (c *Client) localChannelsAlive(ctx context.Context, episodeID string) bool 
 			return false
 		case <-time.After(probationReprobeInterval):
 		}
-		cur, err := c.playbackIdentity(probeCtx)
-		if err != nil {
-			return false
-		}
-		if c.probeTwoChannels(probeCtx, cur, episodeID) {
+		if c.probeTwoChannels(probeCtx, pb, episodeID) {
 			return true
 		}
-	}
-	c.dropPlaybackIdentityIf(pb)
-	pb2, err := c.playbackIdentity(probeCtx)
-	if err != nil {
-		return false
-	}
-	if playback, _ := c.resolvePlaybackViaTabMulti(probeCtx, pb2, episodeID); playback != nil {
-		c.noteChannelOutcome(probeCtx, channelTabMulti, playback, nil)
-		return true
 	}
 	return false
 }
 
+// localProbeCooldown 限制后台本地探测频率：判定已持久化，远程
+// 期间每集成功都扫一遍本地只会给身份加压。用户亲手确认本地
+// 时 force 绕过冷却。
+const localProbeCooldown = 2 * time.Minute
+
 // launchLocalProbe 是后台本地探测的统一入口（单飞 + 排队重跑）：
-// confirm=true 跑完整复核并记录确认判定；confirm=false 是远程期间
+// confirm=true 跑顺序复核并记录确认判定；confirm=false 是远程期间
 // 的恢复探测，只在探到可用时记录「可用」判定。探测在跑时新到的请
-// 求不丢弃——置排队标记，当前探测结束后按确认口径再跑一遍（旧实
-// 现直接吞掉后到的请求，本地恢复了也切不回来）。
+// 求不丢弃——置排队标记，当前探测结束后补跑；非 force 请求受
+// localProbeCooldown 限制。
 func (c *Client) launchLocalProbe(episodeID string, confirm bool) {
+	c.launchLocalProbeForce(episodeID, confirm, false)
+}
+
+func (c *Client) launchLocalProbeForce(episodeID string, confirm, force bool) {
+	if !force {
+		if last := c.lastLocalProbeAtMs.Load(); last > 0 && c.clock().UnixMilli()-last < localProbeCooldown.Milliseconds() {
+			return
+		}
+	}
 	if !c.localProbeRunning.CompareAndSwap(false, true) {
 		// 已有探测在跑：按种类排队，当前探测结束后补跑——确认与
 		// 恢复口径不同（探针集不同、恢复带真实剧集），不可顶替。
@@ -322,15 +319,17 @@ func (c *Client) launchLocalProbe(episodeID string, confirm bool) {
 		defer func() {
 			c.localProbeRunning.Store(false)
 			if c.localProbeAgainConfirm.Load() {
-				c.launchLocalProbe(probeEpisodeID, true)
+				c.launchLocalProbeForce(probeEpisodeID, true, true)
 			} else if c.localProbeAgain.Load() {
 				ep, _ := c.localProbeAgainEpisode.Load().(string)
-				c.launchLocalProbe(ep, false)
+				c.launchLocalProbeForce(ep, false, true)
 			}
 		}()
 		jobConfirm, jobEpisode := confirm, episodeID
 		for {
 			jobEpoch := c.userActionEpoch.Load()
+			c.lastLocalProbeAtMs.Store(c.clock().UnixMilli())
+			c.schedulePersistIdentityState()
 			if c.signingMode() == SigningModeLocal {
 				if jobConfirm {
 					ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
@@ -374,13 +373,18 @@ func (c *Client) launchLocalProbe(episodeID string, confirm bool) {
 	}()
 }
 
-// confirmLocalOrFlipAsync 后台完整复核本地通道并记录确认判定
-// （recordLocalVerdict，有效期 180 秒，生效方式随之同步）：启动探
-// 测全灭、用户改选本地、播放本地失败时触发。复核口径与切换判定
-// 一致（多通道 + 试用期同身份复探 + 新鲜身份复核），但只在后台
-// 跑——播放路径不等它。
+// confirmLocalOrFlipAsync 后台顺序复核本地通道并记录确认判定
+// （recordLocalVerdict，有效期 180 秒，生效方式随之同步）：播放
+// 本地失败时触发，受探测冷却限制。复核只在同一身份上顺序单发
+// 至多两条关键通道（含试用期同身份复探），不齐射、不换身份。
 func (c *Client) confirmLocalOrFlipAsync() {
 	c.launchLocalProbe(probeEpisodeID, true)
+}
+
+// confirmLocalOrFlipAsyncForce 是用户亲手改选/确认本地时的复核：
+// 绕过探测冷却，立即顺序复核。
+func (c *Client) confirmLocalOrFlipAsyncForce() {
+	c.launchLocalProbeForce(probeEpisodeID, true, true)
 }
 
 // noteResolveSuccess 处理一次取址成功后的策略动作：本地成功记
@@ -395,11 +399,10 @@ func (c *Client) noteResolveSuccess(mode int32, episodeID string) {
 	c.probeLocalAsync(episodeID)
 }
 
-// probeLocalAsync 远程生效期间后台复探本地是否恢复：与切换判定同一
-// 口径——多通道复核（localChannelsAlive），任一本地通道恢复即切回
-// 本地（旧实现只探 v5 一条，平台只开 tab 多集的时段里永远切不回
-// 来）。只探不取，结果不用于本次播放；单飞运行；探测走内存播放
-// 身份，不触碰目录游客身份，失败不影响任何正在使用的身份。
+// probeLocalAsync 远程生效期间后台复探本地是否恢复：同一统一
+// 身份上顺序单发至多两条关键通道，任一恢复即切回本地。只探
+// 不取，结果不用于本次播放；单飞运行并受探测冷却限制；失败
+// 不影响正在使用的身份，更不会换身份。
 func (c *Client) probeLocalAsync(episodeID string) {
 	c.launchLocalProbe(episodeID, false)
 }

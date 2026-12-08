@@ -45,7 +45,26 @@ type PlaybackOptions struct{}
 // 一起返回；把它传给 ContentKey 取得密钥。
 // 模型携带的是包装后的密钥材料（Playback.KeyMaterial），从不包含内容密钥本身、
 // 分片校验数据或解密后的媒体。
-func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, _ PlaybackOptions) (*model.Playback, error) {
+func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, opts PlaybackOptions) (*model.Playback, error) {
+	playback, err := c.resolvePlaybackOnce(ctx, episodeID, opts)
+	if playback != nil {
+		c.noteIdentitySuccess(ctx, "playback_empty", "device_rejected")
+		return playback, err
+	}
+	// 整轮播放全空只累计身份异常、达到阈值提示用户手动重置；
+	// 绝不自动换身份。frida 方式用的是服务方身份，其失败不
+	// 归咎于本机统一身份。
+	if c.signingMode() != SigningModeFrida {
+		if kind, definitive, counts := classifyIdentityFailure(err, identityPolicyPlayback); counts {
+			if c.noteIdentityFailure(ctx, kind, definitive) {
+				return nil, &manualResetRecommendedError{err: err}
+			}
+		}
+	}
+	return playback, err
+}
+
+func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, _ PlaybackOptions) (*model.Playback, error) {
 	// 锚点不是本地（用户选了远程）：按生效方式直跑全链，无策略层。
 	if c.signingMode() != SigningModeLocal {
 		mode := c.effectiveSigningMode()
@@ -106,123 +125,124 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, _ Playba
 }
 
 // resolvePlaybackChain 按给定计算方式跑一遍完整取址链：远程方式先行
-// 远程签名取址、本地全链兜底；本地方式只跑本地全链。
+// 远程签名取址、本地全链兜底；本地方式只跑本地全链。整条链
+// 共用同一台持久化统一身份：通道全空只换路由/记健康，绝不
+// 丢弃身份、绝不重新注册；是否重置由用户决定。
 func (c *Client) resolvePlaybackChain(ctx context.Context, episodeID string, mode int32) (*model.Playback, error) {
-	return withFreshDevice(ctx, c, true, func(ctx context.Context) (*model.Playback, error) {
-		if !validID(episodeID) {
-			return nil, fmt.Errorf("invalid episode ID")
-		}
-		// Issuance channels, in order. Since 2026-11-10/11 the singular
-		// reads return empty for anonymous guests; the multi reads are
-		// the paths that still issue, and they run on a dedicated
-		// in-memory playback identity (registered the current way, see
-		// playback_identity.go): player multi first, then the video_tab
-		// multi. When both come back empty the identity is dropped, a
-		// fresh one is registered and the tab multi is retried once —
-		// playback identities can be single-use. The singular channels
-		// on the stored catalog guest stay as final fallbacks.
-		// A channel that produced a model (err may be ErrDRMProtected)
-		// ends the chain; empty answers fall through.
-		// The mobile v5 channel goes first: on 2026-11-16 the
-		// platform retired every previous playback chain (all of them
-		// answer empty for every identity now), and the official
-		// client's v04.10.03 protocol — POST multi_video_model/
-		// player/v1, gzipped body, khronos/helios/medusa-v5 signing —
-		// is the chain that issues (see resolvePlaybackViaMobileV5).
-		// The older channels stay behind it as fallbacks in case the
-		// platform rolls back.
-		// frida 方式（服务自带身份）先走远程签名取址（见 remote_sign.go）：
-		// 取到模型即返回；远程失败先记下原因，本地链照常兜底，本地也
-		// 失败时把远程的失败原因报给用户（他选的方式出了什么问题）。
-		// unidbg 方式不在这里分流：它由传输层对本链的播放请求统一重签
-		//（见 resign_transport.go），链本身与本地完全一致。
-		var remoteErr error
-		if mode == SigningModeFrida {
-			if playback, err := c.resolvePlaybackViaRemoteMode(ctx, episodeID, mode); playback != nil {
-				return playback, err
-			} else if err != nil {
-				remoteErr = err
-			}
-		}
-		// 本轮计划按通道健康定（见 channel_health.go）：首选通道在它
-		// 所在的结构段内置前，down 中的通道跳过其常规位置；全部通道
-		// 都 down 时不跳过、按经典顺序整链重探。计划是链首快照，本轮
-		// 内新记的健康变化不截断本轮结构（新鲜身份重试要完整走完）。
-		plan := c.channels.plan(c.clock())
-		// 2026-11-20 实测：平台逐通道开关播放发放——v5 全天空返的
-		// 时段里 tab 多集仍在发放（满院亲戚/少夫人3/冒名入仕等均经
-		// 此通道拿到 5 档模型）。故 tab 多集紧随 v5，不再排在已退役
-		// 的 player/multi 之后白等。
-		head := []identityChannel{
-			{channelVideoModelV5, c.resolvePlaybackViaVideoModelV5},
-			{channelPlayerV1, c.resolvePlaybackViaPlayerV1},
-			{channelTabMulti, c.resolvePlaybackViaTabMulti},
-		}
-		if plan.preferred == channelTabMulti {
-			head[0], head[1], head[2] = head[2], head[0], head[1]
-		}
-		if plan.attempt(channelVideoModelV5) || plan.attempt(channelPlayerV1) || plan.attempt(channelTabMulti) {
-			if pb, err := c.playbackIdentity(ctx); err == nil {
-				for _, ch := range head {
-					if playback, err := c.tryPlaybackChannel(ctx, plan, ch.name, func() (*model.Playback, error) {
-						return ch.fn(ctx, pb, episodeID)
-					}); playback != nil {
-						return playback, err
-					}
-				}
-			}
-		}
-		if playback, err := c.tryPlaybackChannel(ctx, plan, channelPlayer, func() (*model.Playback, error) {
-			return c.resolvePlaybackViaPlayer(ctx, episodeID)
-		}); playback != nil {
+	if !validID(episodeID) {
+		return nil, fmt.Errorf("invalid episode ID")
+	}
+	// frida 方式（服务自带身份）先走远程签名取址（见 remote_sign.go）：
+	// 取到模型即返回；远程失败先记下原因，本地链照常兜底，本地也
+	// 失败时把远程的失败原因报给用户（他选的方式出了什么问题）。
+	// unidbg 方式不在这里分流：它由传输层对本链的播放请求统一重签
+	// （见 resign_transport.go），链本身与本地完全一致。
+	var remoteErr error
+	if mode == SigningModeFrida {
+		if playback, err := c.resolvePlaybackViaRemoteMode(ctx, episodeID, mode); playback != nil {
 			return playback, err
+		} else if err != nil {
+			remoteErr = err
 		}
+	}
+	// 本轮计划按通道健康定（见 channel_health.go）：首选通道在它
+	// 所在的结构段内置前，down 中的通道跳过其常规位置；全部通道
+	// 都 down 时不跳过、按经典顺序整链重探。计划是链首快照。
+	plan := c.channels.plan(c.clock())
+	attempted := map[string]bool{}
+	var lastErr error
+	try := func(name string, attempt func() (*model.Playback, error)) (*model.Playback, error) {
+		if !plan.attempt(name) {
+			return nil, nil
+		}
+		attempted[name] = true
+		playback, err := c.attemptPlaybackChannel(ctx, name, attempt)
+		if playback == nil && err != nil {
+			lastErr = err
+		}
+		return playback, err
+	}
+	// 2026-11-20 实测：平台逐通道开关播放发放——v5 全天空返的
+	// 时段里 tab 多集仍在发放（满院亲戚/少夫人3/冒名入仕等均经
+	// 此通道拿到 5 档模型）。故 tab 多集紧随 v5，不再排在已退役
+	// 的 player/multi 之后白等。
+	head := []identityChannel{
+		{channelVideoModelV5, c.resolvePlaybackViaVideoModelV5},
+		{channelPlayerV1, c.resolvePlaybackViaPlayerV1},
+		{channelTabMulti, c.resolvePlaybackViaTabMulti},
+	}
+	if plan.preferred == channelTabMulti {
+		head[0], head[1], head[2] = head[2], head[0], head[1]
+	}
+	if plan.attempt(channelVideoModelV5) || plan.attempt(channelPlayerV1) || plan.attempt(channelTabMulti) {
 		if pb, err := c.playbackIdentity(ctx); err == nil {
-			multi := []identityChannel{
-				{channelMultiV2, c.resolvePlaybackViaMultiPlayerV2},
-				{channelMulti, c.resolvePlaybackViaMultiPlayer},
-			}
-			if plan.preferred == channelMulti {
-				multi[0], multi[1] = multi[1], multi[0]
-			}
-			for _, ch := range multi {
-				if playback, err := c.tryPlaybackChannel(ctx, plan, ch.name, func() (*model.Playback, error) {
+			for _, ch := range head {
+				ch := ch
+				if playback, err := try(ch.name, func() (*model.Playback, error) {
 					return ch.fn(ctx, pb, episodeID)
 				}); playback != nil {
 					return playback, err
 				}
 			}
-			// multi 通道全空（或被健康计划跳过）后照旧丢弃播放身份、
-			// 换新鲜身份重试一次 tab 多集：播放身份可能是一次性的，
-			// 且 tab 多集的 down 标记可能记在旧身份头上——这次重试不
-			// 受健康计划跳过，结果照常记账。
-			c.dropPlaybackIdentityIf(pb)
-			if pb2, err := c.playbackIdentity(ctx); err == nil {
-				if playback, err := c.attemptPlaybackChannel(ctx, channelTabMulti, func() (*model.Playback, error) {
-					return c.resolvePlaybackViaTabMulti(ctx, pb2, episodeID)
-				}); playback != nil {
-					return playback, err
-				}
+		}
+	}
+	if playback, err := try(channelPlayer, func() (*model.Playback, error) {
+		return c.resolvePlaybackViaPlayer(ctx, episodeID)
+	}); playback != nil {
+		return playback, err
+	}
+	if pb, err := c.playbackIdentity(ctx); err == nil {
+		multi := []identityChannel{
+			{channelMultiV2, c.resolvePlaybackViaMultiPlayerV2},
+			{channelMulti, c.resolvePlaybackViaMultiPlayer},
+		}
+		if plan.preferred == channelMulti {
+			multi[0], multi[1] = multi[1], multi[0]
+		}
+		for _, ch := range multi {
+			ch := ch
+			if playback, err := try(ch.name, func() (*model.Playback, error) {
+				return ch.fn(ctx, pb, episodeID)
+			}); playback != nil {
+				return playback, err
 			}
 		}
-		if playback, err := c.tryPlaybackChannel(ctx, plan, channelTab, func() (*model.Playback, error) {
-			return c.resolvePlaybackViaTab(ctx, episodeID)
-		}); playback != nil {
-			return playback, err
+		// multi 通道全空（或被健康计划跳过）后不换身份：若 tab
+		// 多集本轮因健康计划被跳过，用同一身份补试一次（换路由）；
+		// 已试过则不重复发请求。
+		if !attempted[channelTabMulti] {
+			attempted[channelTabMulti] = true
+			if playback, err := c.attemptPlaybackChannel(ctx, channelTabMulti, func() (*model.Playback, error) {
+				return c.resolvePlaybackViaTabMulti(ctx, pb, episodeID)
+			}); playback != nil {
+				return playback, err
+			} else if err != nil {
+				lastErr = err
+			}
 		}
-		if remoteErr != nil {
-			return nil, remoteErr
-		}
-		// 收尾的 player 尝试不受健康计划跳过：它的错误是整条链的
-		// 错误来源（如 ErrAnonymousLimited 驱动换设备重试），跳过
-		// 会让链以 (nil, nil) 收场。
+	}
+	if playback, err := try(channelTab, func() (*model.Playback, error) {
+		return c.resolvePlaybackViaTab(ctx, episodeID)
+	}); playback != nil {
+		return playback, err
+	}
+	if remoteErr != nil {
+		return nil, remoteErr
+	}
+	// player 本轮被健康计划跳过时用同一身份补试一次收尾；已试
+	// 过则直接返回整轮最后一个错误，不重复发请求、不换身份。
+	if !attempted[channelPlayer] {
 		return c.attemptPlaybackChannel(ctx, channelPlayer, func() (*model.Playback, error) {
 			return c.resolvePlaybackViaPlayer(ctx, episodeID)
 		})
-	})
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, ErrAnonymousLimited
 }
 
-// identityChannel 是走播放身份的一条取址通道：健康记账用的通道名与
+// identityChannel 是走统一身份的一条取址通道：健康记账用的通道名与
 // 通道实现。
 type identityChannel struct {
 	name string
@@ -253,6 +273,16 @@ var videoModelV5Hosts = []string{
 	"https://api5-normal-hl.fqnovel.com",
 	"https://api5-normal-lf.fqnovel.com",
 	"https://api5-normal-sinfonlinec.fqnovel.com",
+}
+
+// videoModelV5HostsForClient 返回稀疏通道主机序。调用方配置了
+// 自定义 API origin（测试/自部署）时只打该 origin，不外打生产
+// 主机；生产默认才轮换同池主机。
+func (c *Client) videoModelV5HostsForClient() []string {
+	if c.apiOrigin != defaultAPIOrigin {
+		return []string{c.apiOrigin}
+	}
+	return videoModelV5Hosts
 }
 
 // resolvePlaybackViaVideoModelV5 fetches the playback model through
@@ -320,7 +350,7 @@ func (c *Client) videoModelV5Attempt(ctx context.Context, p *DeviceProfile, epis
 	h["Accept"] = "application/json"
 	h["Content-Encoding"] = "gzip"
 	var lastErr error
-	for _, host := range videoModelV5Hosts {
+	for _, host := range c.videoModelV5HostsForClient() {
 		raw, _, err := c.doRaw(ctx, "POST", host+protocol.PathPlayback+"?"+rawQuery, h, body)
 		if err != nil {
 			lastErr = err
@@ -497,7 +527,7 @@ func playbackHeaders(signHeaders map[string]string, device model.Device, version
 // POST /novel/player/multi_video_model/v1/ on the B host: the seriessdk
 // batch request (one episode), gzipped, signed on the medusa branch the
 // channel accepts (branch 0), under the PlaybackVersion profile,
-// presented by the dedicated playback identity p.
+// presented by the unified identity p.
 func (c *Client) resolvePlaybackViaMultiPlayer(ctx context.Context, p *DeviceProfile, episodeID string) (*model.Playback, error) {
 	body, err := protocol.MultiPlaybackBody(episodeID)
 	if err != nil {
@@ -561,7 +591,7 @@ func (c *Client) resolvePlaybackViaMultiPlayerV2(ctx context.Context, p *DeviceP
 // resolvePlaybackViaTabMulti fetches the playback model through
 // GET /reading/bookapi/video_tab/multi_video_model/v1/ on the B host,
 // under the TabVersion profile, branch-0 signed, presented by the
-// dedicated playback identity p.
+// unified identity p.
 func (c *Client) resolvePlaybackViaTabMulti(ctx context.Context, p *DeviceProfile, episodeID string) (*model.Playback, error) {
 	ticket := c.clock().UnixMilli()
 	rawQuery, headers := sign.SignGETBranch(protocol.SignedVideoTabMultiPairs(c.identity(p), episodeID), ticket, p.DeviceID, protocol.TabVersionName, nil, 0)
@@ -627,7 +657,7 @@ func gzipBytes(b []byte) ([]byte, error) {
 }
 
 // resolvePlaybackViaTab fetches the playback model through
-// GET /reading/bookapi/video_tab/video_model/v with the search guest
+// GET /reading/bookapi/video_tab/video_model/v with the unified
 // identity. The response envelope is identical to the player channel's,
 // so ParsePlayback handles it unchanged.
 func (c *Client) resolvePlaybackViaTab(ctx context.Context, episodeID string) (*model.Playback, error) {

@@ -12,7 +12,7 @@ import (
 // Person 加载一位演员或一个角色的主页。userID 是账号 id（演员榜上的
 // RankItem.UserID），不是演员 id。
 func (c *Client) Person(ctx context.Context, userID string) (*model.Person, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.Person, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.Person, error) {
 		if !validID(userID) {
 			return nil, fmt.Errorf("invalid user ID")
 		}
@@ -44,7 +44,7 @@ func (c *Client) Person(ctx context.Context, userID string) (*model.Person, erro
 // 所以第一页先像 App 一样取一次 tab 列表，找到剧作所在的 tab，再取作品；
 // 后续页沿用游标里记下的 tab。主页没有剧作时返回空页。
 func (c *Client) PersonWorks(ctx context.Context, userID, cursor string) (*model.WorkPage, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.WorkPage, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.WorkPage, error) {
 		if !validID(userID) {
 			return nil, fmt.Errorf("invalid user ID")
 		}

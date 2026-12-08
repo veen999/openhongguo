@@ -16,9 +16,10 @@ import (
 	"github.com/beilunyang/openhongguo/sdk"
 )
 
-// devicePerRequest 模拟 2026-10-29 起的服务端：累计注册数不超过 emptyFor 时，
-// 所有取流通道（multi/tab/单集）都返回空结果；累计注册数不超过 rejectFor 时
-// 搜索报设备被拒。注册计数包含播放专用身份的注册。
+// devicePerRequest 模拟服务端：累计注册数不超过 emptyFor 时，
+// 所有取流通道（multi/tab/单集）都返回空结果；累计注册数不超过
+// rejectFor 时搜索报设备被拒。注册计数只应包含首次统一注册与
+// 用户手动重置，任何失败都不得让它自动增加。
 type devicePerRequest struct {
 	mu        sync.Mutex
 	registers int
@@ -91,55 +92,50 @@ func resetClient(t *testing.T, h http.Handler, resets *int) (*sdk.Client, *syncL
 	return client, logs
 }
 
-func TestEmptyPlaybackMovesToFreshDevice(t *testing.T) {
-	// 播放身份注册（registers=1）后 playerv1、tab 多集在
-	// registers≤emptyFor 时皆空；目录游客注册（registers=2）后 player
-	// 单集通道拿到模型，共 3 次播放请求。
-	s := &devicePerRequest{emptyFor: 1}
+func TestUnifiedIdentitySharedByCatalogAndPlayback(t *testing.T) {
+	// 目录与播放共用一台持久化统一身份：搜索 + 播放只注册一次。
+	s := &devicePerRequest{}
 	client, _ := resetClient(t, s.handler(t), nil)
+	if _, err := client.Search(context.Background(), "短剧", sdk.SearchOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	pb, err := client.ResolvePlayback(context.Background(), "7100000000000201", sdk.PlaybackOptions{})
 	if err != nil || pb == nil {
 		t.Fatalf("pb = %v err = %v", pb, err)
 	}
-	if s.registers != 2 || s.playbacks != 3 {
-		t.Fatalf("registers = %d playbacks = %d", s.registers, s.playbacks)
+	if s.registers != 1 {
+		t.Fatalf("registers = %d, want exactly 1 unified registration", s.registers)
 	}
 }
 
-func TestEmptyPlaybackGivesUpAfterDefaultResets(t *testing.T) {
-	// 全部通道恒空：单条取址链每轮 = 播放身份 2 次注册（首注 + 丢弃
-	// 重注）+ 目录游客 1 次注册，播放请求 8 次（playerv1 + player
-	// 单集 + multi×2 + tab-multi + tab-multi 重试 + tab 单集 +
-	// player 单集收尾；v5 通道已于 2026-11-25 退役出链）；withFreshDevice
-	// 默认 2 次重置共 3 轮（注册跨轮复用，单链合计 7 次注册、24 次
-	// 播放请求）。默认客户端锚点为本地计算，本地链全空后策略层先
-	// 做多通道复核（2026-11-23 规则：探测完本地多个通道、都不可用
-	// 再换远程）：并发探测 6 通道（v5/v5batch 已退出探测集）+ 当前
-	// 身份顺序复核 tab 多集/v5 + 换新鲜播放身份复核 tab 多集，共
-	// +9 次播放请求、+1 次注册；确认全不可用才切 unidbg 并整链重
-	// 试一次：播放请求 24+9+24=57；第二链的播放身份已被首链丢弃
-	// 需重注、目录游客跨链复用，注册合计 13 次。
+func TestEmptyPlaybackNeverRotatesAndPromptsOnSecondRound(t *testing.T) {
+	// 整轮播放全空不换身份：第一轮原样报错，第二轮才提示用户
+	// 手动重置；两轮注册数始终为 1。
 	s := &devicePerRequest{emptyFor: 99}
 	client, _ := resetClient(t, s.handler(t), nil)
 	_, err := client.ResolvePlayback(context.Background(), "7100000000000201", sdk.PlaybackOptions{})
-	if !errors.Is(err, sdk.ErrAnonymousLimited) {
-		t.Fatalf("err = %v", err)
+	if !errors.Is(err, sdk.ErrAnonymousLimited) || errors.Is(err, sdk.ErrManualResetRecommended) {
+		t.Fatalf("first round err = %v, want plain anonymous limited", err)
 	}
-	if s.registers != 13 || s.playbacks != 57 {
-		t.Fatalf("registers = %d playbacks = %d", s.registers, s.playbacks)
+	if s.registers != 1 {
+		t.Fatalf("registers after first round = %d, want 1", s.registers)
+	}
+	_, err = client.ResolvePlayback(context.Background(), "7100000000000201", sdk.PlaybackOptions{})
+	if !errors.Is(err, sdk.ErrManualResetRecommended) || !errors.Is(err, sdk.ErrAnonymousLimited) {
+		t.Fatalf("second round err = %v, want manual reset recommended", err)
+	}
+	if s.registers != 1 {
+		t.Fatalf("registers after second round = %d, want 1 (no auto rotation)", s.registers)
 	}
 }
 
-func TestZeroDeviceResetsDisablesRecovery(t *testing.T) {
-	// DeviceResets=0 只关目录游客的重置：播放身份自带的一次重注仍在，
-	// 一轮之内注册 3 次（播放×2 + 游客×1）后以受限告终；随后策略层
-	// 多通道复核时换新鲜播放身份再注册 1 次，确认全不可用后切 unidbg
-	// 整链重试，播放身份再注册 1 次（游客不重注），合计 5。
+func TestDeviceResetsOptionNeverRotates(t *testing.T) {
+	// 已废弃的 DeviceResets 无论取何值都不触发自动换身份。
 	s := &devicePerRequest{emptyFor: 99}
-	client, _ := resetClient(t, s.handler(t), sdk.Int(0))
+	client, _ := resetClient(t, s.handler(t), sdk.Int(5))
 	_, err := client.ResolvePlayback(context.Background(), "7100000000000201", sdk.PlaybackOptions{})
-	if !errors.Is(err, sdk.ErrAnonymousLimited) || s.registers != 5 {
-		t.Fatalf("err = %v registers = %d", err, s.registers)
+	if !errors.Is(err, sdk.ErrAnonymousLimited) || s.registers != 1 {
+		t.Fatalf("err = %v registers = %d, want anonymous limited with 1 registration", err, s.registers)
 	}
 }
 
@@ -152,23 +148,37 @@ func TestEmptyReadOutsidePlaybackKeepsDevice(t *testing.T) {
 	}
 }
 
-func TestRejectedDeviceIsReplacedOnAnyRead(t *testing.T) {
+func TestRejectedDevicePromptsManualResetOnly(t *testing.T) {
+	// 确定设备拒绝不自动换身份，只提示手动重置；用户手动重置后
+	// 才注册第二台并恢复。
 	s := &devicePerRequest{rejectFor: 1}
 	client, _ := resetClient(t, s.handler(t), nil)
+	_, err := client.Search(context.Background(), "短剧", sdk.SearchOptions{})
+	if !errors.Is(err, sdk.ErrManualResetRecommended) || !errors.Is(err, sdk.ErrDeviceRejected) {
+		t.Fatalf("err = %v, want manual reset recommended wrapping device rejected", err)
+	}
+	if s.registers != 1 {
+		t.Fatalf("registers = %d, want 1 before manual reset", s.registers)
+	}
+	if err := client.ResetDevice(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s.registers != 2 {
+		t.Fatalf("registers = %d, want 2 after manual reset", s.registers)
+	}
 	if _, err := client.Search(context.Background(), "短剧", sdk.SearchOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if s.registers != 2 {
-		t.Fatalf("registers = %d", s.registers)
+		t.Fatalf("registers = %d, want still 2", s.registers)
 	}
 }
 
-func TestConcurrentFailuresRegisterOneDevice(t *testing.T) {
-	// emptyFor=2：搜索先注册目录游客（1），播放身份首注（2）仍空；
-	// 8 个并发失败应共享同一次播放身份重注（3），而不是各注一台。
-	s := &devicePerRequest{emptyFor: 2}
+func TestConcurrentPlaybackFailuresNeverRegister(t *testing.T) {
+	// 并发整轮全空同样不注册新身份：8 个并发失败共享同一台
+	// 统一身份，注册数始终为 1。
+	s := &devicePerRequest{emptyFor: 99}
 	client, _ := resetClient(t, s.handler(t), nil)
-	// 先注册第一台设备，让并发调用都从同一台设备出发。
 	if _, err := client.Search(context.Background(), "短剧", sdk.SearchOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -185,11 +195,11 @@ func TestConcurrentFailuresRegisterOneDevice(t *testing.T) {
 	wg.Wait()
 	close(errs)
 	for err := range errs {
-		if err != nil {
-			t.Fatal(err)
+		if !errors.Is(err, sdk.ErrAnonymousLimited) {
+			t.Fatalf("err = %v, want anonymous limited", err)
 		}
 	}
-	if s.registers != 3 {
-		t.Fatalf("registers = %d, want 3", s.registers)
+	if s.registers != 1 {
+		t.Fatalf("registers = %d, want 1", s.registers)
 	}
 }

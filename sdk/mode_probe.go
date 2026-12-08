@@ -25,10 +25,10 @@ type SigningModeProbe struct {
 // 链路级口径下本地检测跑满 128 秒且确认按钮被检测锁死，用户实测
 // 痛斥后改为快速口径）。
 //
-//   - 本地：在当前播放身份上顺序单发 tab 多集与 v5 两条历史上会发
-//     放的通道，任一出模型即可用，预算 15 秒封顶。测到可用记
+//   - 本地：在统一身份上顺序单发至多两条关键通道（持久首选 +
+//     对照通道），任一出模型即可用，预算 15 秒封顶。测到可用记
 //     「可用」判定；测不到不下「不可用」结论（可能只是试用期/通
-//     道轮换），只触发后台完整复核去定判定。
+//     道轮换），只触发后台顺序复核去定判定。
 //   - unidbg：临时把生效方式切到 unidbg 跑一遍取址链（传输层重
 //     签），测完恢复，预算 45 秒。
 //   - frida：走远程真机通道（tab GET 全灭后有服务签名的 POST 播
@@ -66,18 +66,11 @@ func (c *Client) ProbeSigningMode(ctx context.Context, mode string) SigningModeP
 		var p *DeviceProfile
 		p, err = c.playbackIdentity(bypassCtx)
 		if err == nil {
-			if m, _ := c.resolvePlaybackViaVideoModelV5(bypassCtx, p, probeEpisodeID); m != nil {
-				c.noteChannelOutcome(bypassCtx, channelVideoModelV5, m, nil)
-				pb = m
-			} else if m, _ := c.resolvePlaybackViaTabMulti(bypassCtx, p, probeEpisodeID); m != nil {
-				c.noteChannelOutcome(bypassCtx, channelTabMulti, m, nil)
-				pb = m
-			} else if m, _ := c.resolvePlaybackViaMobileV5(bypassCtx, p, probeEpisodeID); m != nil {
-				c.noteChannelOutcome(bypassCtx, channelV5, m, nil)
-				pb = m
-			} else if m, _ := c.resolvePlaybackViaPlayerV1(bypassCtx, p, probeEpisodeID); m != nil {
-				c.noteChannelOutcome(bypassCtx, channelPlayerV1, m, nil)
-				pb = m
+			for _, name := range c.probeChannelOrder() {
+				if m, _ := c.probeOneChannelPlayback(bypassCtx, p, name, probeEpisodeID); m != nil {
+					pb = m
+					break
+				}
 			}
 		}
 	}
@@ -92,7 +85,7 @@ func (c *Client) ProbeSigningMode(ctx context.Context, mode string) SigningModeP
 	}
 	res.ErrorKind = probeErrorKind(ctx, modeID, err)
 	if modeID == SigningModeLocal {
-		// 快速实测没取到不等于本地不可用：判定交给后台完整复核。
+		// 快速实测没取到不等于本地不可用：判定交给后台顺序复核。
 		c.confirmLocalOrFlipAsync()
 	}
 	return res

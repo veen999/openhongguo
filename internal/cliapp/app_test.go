@@ -135,8 +135,15 @@ func TestCLIAnonymousReadsUseShippedClient(t *testing.T) {
 	if code := Run(context.Background(), []string{"device", "reset"}, deps); code != ExitOK {
 		t.Fatalf("reset exit %d", code)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "anonymous.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("profile remains: %v", err)
+	// 显式 device reset 走 SDK ResetDevice：立即注册新统一身份，
+	// 档案保留且注册尝试历史不被删档抹掉。
+	resetSaved, err := os.ReadFile(filepath.Join(dir, "anonymous.json"))
+	if err != nil {
+		t.Fatalf("profile after manual reset: %v", err)
+	}
+	if !bytes.Contains(resetSaved, []byte(`"registration":"unified-enriched"`)) ||
+		!bytes.Contains(resetSaved, []byte(`"registration_attempts"`)) {
+		t.Fatalf("manual reset profile = %s", resetSaved)
 	}
 }
 

@@ -284,6 +284,12 @@ func cmdDevice(ctx context.Context, args []string, d Dependencies) error {
 		}
 		return printValue(d.Stdout, p, false)
 	case "reset":
+		// 显式用户命令。优先走 SDK ResetDevice：立即注册新统一
+		// 身份并保留注册尝试历史；只有测试替身等不支持时才删档，
+		// 下次请求按首次注册处理。任何失败路径都不会走到这里。
+		if svc, ok := d.Service.(interface{ ResetDevice(context.Context) error }); ok {
+			return svc.ResetDevice(ctx)
+		}
 		return d.Profiles.Reset(ctx)
 	default:
 		return usage("unknown device command %q", args[0])

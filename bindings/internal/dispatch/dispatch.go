@@ -22,7 +22,7 @@ type Config struct {
 	RegisterOrigin     string `json:"registerOrigin"`
 	DistributionOrigin string `json:"distributionOrigin"`
 	RetryAttempts      int    `json:"retryAttempts"`
-	// DeviceResets 是一次调用最多换几台新设备。缺省时用 SDK 的默认值，0 表示关闭。
+	// DeviceResets 已废弃并忽略：SDK 永不自动换匿名身份。
 	DeviceResets *int         `json:"deviceResets"`
 	Device       model.Device `json:"device"`
 	// SignerURL、SignerToken 见 sdk.Options：设置后由 openhongguo-signer 签名。
@@ -426,6 +426,9 @@ var methods = map[string]method{
 	"resetDevice": func(ctx context.Context, c *sdk.Client, _ []json.RawMessage) (any, error) {
 		return nil, c.ResetDevice(ctx)
 	},
+	"identityHealth": func(ctx context.Context, c *sdk.Client, _ []json.RawMessage) (any, error) {
+		return c.IdentityHealth(ctx)
+	},
 }
 
 // Methods 返回全部方法名，按字母排序。
@@ -504,6 +507,8 @@ var ErrorCodes = []ErrorCode{
 	{sdk.ErrAuthenticationRequired, "AUTHENTICATION_REQUIRED"},
 	{sdk.ErrNotProtected, "NOT_PROTECTED"},
 	{sdk.ErrDRMProtected, "DRM_PROTECTED"},
+	{sdk.ErrManualResetRecommended, "MANUAL_RESET_RECOMMENDED"},
+	{sdk.ErrRegistrationBackoff, "REGISTRATION_BACKOFF"},
 	{sdk.ErrAnonymousLimited, "ANONYMOUS_LIMITED"},
 	{sdk.ErrRateLimited, "RATE_LIMITED"},
 	{sdk.ErrTransport, "TRANSPORT"},

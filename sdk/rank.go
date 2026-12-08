@@ -20,7 +20,7 @@ import (
 // 随 app 发布的客户端写死了星粉榜的活动 id 和榜单 id；
 // 传空字符串即使用这些默认值。
 func (c *Client) Ranking(ctx context.Context, activityID, rankListID string) (*model.Ranking, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.Ranking, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.Ranking, error) {
 		if activityID == "" {
 			activityID = protocol.DefaultRankActivity
 		}
@@ -48,7 +48,7 @@ func (c *Client) Ranking(ctx context.Context, activityID, rankListID string) (*m
 // （2026-10-24 实测：调用三次，第 1 名三次都不同）。Rank 只是该行在本页的位置，
 // 而不是稳定榜单上的名次。
 func (c *Client) RankRows(ctx context.Context, cellID string, offset int) (*model.Ranking, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.Ranking, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.Ranking, error) {
 		if cellID == "" {
 			cellID = protocol.DefaultRankCell
 		}
@@ -83,7 +83,7 @@ func (c *Client) RankRows(ctx context.Context, cellID string, offset int) (*mode
 // 该 tab 提供一个榜单 cell，其 rank_with_category_data 列出所有榜单；
 // 这些 id 就是 cell/change 调用所需的 rank_algo 值。
 func (c *Client) RankGroups(ctx context.Context) ([]model.RankList, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]model.RankList, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) ([]model.RankList, error) {
 		channel, err := protocol.ResolveDiscoverChannel("经典")
 		if err != nil {
 			return nil, err
@@ -120,7 +120,7 @@ type ShortFilterQuery struct {
 // 类型可为 short_play（真人剧）、comic_series（漫剧）、ai_series（AI剧），
 // 空表示全部。不同类型的行和选项各不相同。
 func (c *Client) ShortFilterPanel(ctx context.Context, genre string) ([]model.FilterRow, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]model.FilterRow, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) ([]model.FilterRow, error) {
 		scene, err := shortFilterScene(genre)
 		if err != nil {
 			return nil, err
@@ -145,7 +145,7 @@ func (c *Client) ShortFilterPanel(ctx context.Context, genre string) ([]model.Fi
 // 该服务位于 DistributionOrigin。每页的 Cursor 都带有已展示过的短剧；
 // 服务端会跳过它们，所以各页不会重复（2026-10-24 实测）。
 func (c *Client) ShortFilter(ctx context.Context, q ShortFilterQuery) (*model.ShortFilterPage, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.ShortFilterPage, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.ShortFilterPage, error) {
 		for key, values := range q.Selections {
 			if !slices.Contains(protocol.ShortFilterKeys, key) {
 				return nil, fmt.Errorf("unknown short filter row %q", key)
@@ -266,7 +266,7 @@ type ShortRankQuery struct {
 // RankItem.Position 就是这个顺序；Promoted 行是服务端插入的行（平台推荐）。
 // 每个 Cursor 都带有已展示过的短剧，服务端会跳过它们（2026-10-24 实测）。
 func (c *Client) ShortRank(ctx context.Context, q ShortRankQuery) (*model.ShortRanking, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.ShortRanking, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.ShortRanking, error) {
 		cur, err := protocol.DecodeShortCursor(q.Cursor)
 		if err != nil {
 			return nil, err

@@ -166,7 +166,7 @@ export async function createClient(options = {}) {
     registerOrigin,
     distributionOrigin,
     retryAttempts = 3,
-    deviceResets = 2,
+    deviceResets = 0,
     device,
     signerUrl,
     signerToken,

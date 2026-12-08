@@ -45,8 +45,10 @@ var (
 	// ErrChallengeRequired 表示服务端要求验证码或其他验证，匿名客户端无法继续。
 	// 对应 111 HIT_VERIFY_CODE。
 	ErrChallengeRequired = errors.New("openhongguo: verification required")
-	// ErrDeviceRejected 表示匿名设备被拒绝，需要重置设备后重新注册。
-	// 重置用 ResetDevice。对应 BaseResp 263175 和 263176。
+	// ErrDeviceRejected 表示匿名设备被服务端确定拒绝。客户端不会
+	// 自动重置；持续出现时通过 ErrManualResetRecommended 提示
+	// 用户手动 ResetDevice。对应 BaseResp 263175/263176，以及
+	// 仅 video_detail 端点的 110001。
 	ErrDeviceRejected = errors.New("openhongguo: device rejected")
 	// ErrEndOfList 表示列表已经没有更多内容。对应 101 ALL_CONTENT_SHOWN。
 	ErrEndOfList = errors.New("openhongguo: no more content")
@@ -101,7 +103,7 @@ type CodeError struct {
 	Message string
 	// Kind 是该业务码对返回它的接口而言的含义。
 	Kind protocol.ErrorKind
-	// HTTPStatus 和 Path 描述失败的请求；客户端目前尚未填充它们。
+	// HTTPStatus 和 Path 描述失败的请求端点。
 	HTTPStatus int
 	Path       string
 }

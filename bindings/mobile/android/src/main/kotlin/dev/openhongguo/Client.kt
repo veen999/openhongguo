@@ -67,6 +67,25 @@ data class ConfigSnapshot(
     val personalSwitch: Boolean,
 )
 
+/** IdentityHealth 是匿名身份健康摘要。 */
+data class IdentityHealth(
+    val registration: String = "",
+    val registeredAt: Long = 0,
+    val failureStreak: Int = 0,
+    val lastFailureKind: String = "",
+    val manualResetRecommended: Boolean = false,
+) {
+    internal companion object {
+        fun fromJson(o: JSONObject) = IdentityHealth(
+            registration = o.optString("registration", ""),
+            registeredAt = o.optLong("registeredAt", 0),
+            failureStreak = o.optInt("failureStreak", 0),
+            lastFailureKind = o.optString("lastFailureKind", ""),
+            manualResetRecommended = o.optBoolean("manualResetRecommended", false),
+        )
+    }
+}
+
 /** BatchPlaybackResult 是 resolvePlaybackBatch 的结果。 */
 data class BatchPlaybackResult(
     /** 成功解析的集，按 episodeId 索引。 */
@@ -85,9 +104,9 @@ data class ClientOptions(
     val distributionOrigin: String? = null,
     /** 可重试的失败最多尝试几次，默认 3；0 或 1 表示不重试。 */
     val retryAttempts: Int = 3,
-    /** 设备被拒或播放返回空结果时，一次调用最多换几台新的匿名设备，默认 2；0 表示关闭。 */
-    val deviceResets: Int = 2,
-    /** 新注册设备自称的机型；为空的字段取默认值（小米 14）。 */
+    /** 已废弃并忽略：SDK 永不自动换匿名身份，重置只能由用户手动触发。 */
+    val deviceResets: Int = 0,
+    /** 新统一身份自称的机型；为空时用与播放签名模板一致的默认画像。 */
     val device: Device? = null,
     /** 接收诊断日志，在 SDK 的线程里调用；日志里的 URL 已经脱敏。 */
     val logger: ((String) -> Unit)? = null,
@@ -346,7 +365,7 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
         )
     }
 
-    /** 启动健康探测：并发试一遍全部本地取址通道，结果记入 SDK 的通道健康表（活通道成为首选、死通道冷却），返回各通道当前是否可用。 */
+    /** 顺序探测至多两条关键本地通道；新鲜的持久化判定直接复用、零请求。冷启动不应调用。 */
     suspend fun probePlaybackChannels(): Map<String, Boolean> {
         val o = call("probePlaybackChannels").asObject()
         val out = LinkedHashMap<String, Boolean>()
@@ -372,10 +391,14 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
     suspend fun chapterContent(bookId: String, itemId: String): ChapterContent =
         ChapterContent.fromJson(call("chapterContent", bookId, itemId).asObject())
 
-    /** 丢弃当前匿名设备，下次请求时重新注册。 */
+    /** 用户手动重置匿名身份：丢弃当前身份并立即注册一台新的统一身份。只能由用户明确触发。 */
     suspend fun resetDevice() {
         call("resetDevice")
     }
+
+    /** 当前匿名身份健康摘要（不含身份标识），供界面提示手动重置。 */
+    suspend fun identityHealth(): IdentityHealth =
+        IdentityHealth.fromJson(call("identityHealth").asObject())
 
     /** 设置播放取址的计算方式："local" 本地计算（默认）/ "unidbg" / "frida" 远程计算。只影响播放取址。 */
     suspend fun setSigningMode(mode: String) {

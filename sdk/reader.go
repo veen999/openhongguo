@@ -23,7 +23,7 @@ import (
 // 一次传多章时服务端返回的 item_id 会错位（2026-11-06 实测），所以
 // 这里只接受单个章节。
 func (c *Client) AudioPlayback(ctx context.Context, bookID, itemID string, toneID int) (*model.Playback, error) {
-	return withFreshDevice(ctx, c, true, func(ctx context.Context) (*model.Playback, error) {
+	return withIdentityGuard(ctx, c, true, func(ctx context.Context) (*model.Playback, error) {
 		if !validID(bookID) || !validID(itemID) {
 			return nil, fmt.Errorf("invalid book or item ID")
 		}
@@ -76,7 +76,7 @@ func (c *Client) AudioPlayback(ctx context.Context, bookID, itemID string, toneI
 // ToneInfo 查询一本书的音色信息：是否有可播音色，以及本书若是有声书时
 // 对应的小说 book_id。小说详情页用它决定「开始收听」指向哪本书。
 func (c *Client) ToneInfo(ctx context.Context, bookID string) (*model.ToneInfo, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.ToneInfo, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.ToneInfo, error) {
 		if !validID(bookID) {
 			return nil, fmt.Errorf("invalid book ID")
 		}
@@ -160,7 +160,7 @@ func (c *Client) audioToneCandidates(ctx context.Context, p *DeviceProfile, book
 // content="Invalid"，本方法将其归为 ErrContentLocked，调用方应提示付费，
 // 不要当作故障重试。
 func (c *Client) ChapterContent(ctx context.Context, bookID, itemID string) (*model.ChapterContent, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.ChapterContent, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.ChapterContent, error) {
 		if !validID(bookID) || !validID(itemID) {
 			return nil, fmt.Errorf("invalid book or item ID")
 		}

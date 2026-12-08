@@ -35,6 +35,55 @@ type DeviceProfile struct {
 	// Device 是档案注册时使用的手机，每次请求都出示它。
 	// 没有该字段的档案在首次使用时采用客户端的设备。
 	Device *model.Device `json:"device,omitempty"`
+	// State 是与这台匿名身份一起持久化的运行状态：注册形态、
+	// 通道健康、本地判定、注册预算与手动重置提示节流。旧档案
+	// 没有该字段时只补状态，不换 device_id/install_id/cdid。
+	State *IdentityState `json:"identity_state,omitempty"`
+}
+
+// IdentityState 是匿名身份的持久化附属状态。它与身份同文件保存，
+// 但手动重置时只清与旧身份绑定的健康/提示计数，保留注册尝试
+// 历史，避免删档绕过自动注册预算。所有时刻均为 Unix 毫秒。
+type IdentityState struct {
+	Schema int `json:"schema,omitempty"`
+	// Registration 标记这台身份的注册形态：legacy-catalog 是升级前
+	// 已存在的目录身份（原地复用，绝不因升级自动重注册）；
+	// unified-enriched 是首次安装或用户手动重置后注册的统一身份。
+	Registration string `json:"registration,omitempty"`
+	RegisteredAt int64  `json:"registered_at,omitempty"`
+	// ManualResetPending 表示用户已在「我的」明确要求重置，但注册
+	// 尚未完成；进程重启后可继续完成这一次用户授权的注册。
+	ManualResetPending bool `json:"manual_reset_pending,omitempty"`
+
+	ChannelPreferred string                        `json:"channel_preferred,omitempty"`
+	Channels         map[string]ChannelHealthState `json:"channels,omitempty"`
+	LocalVerdict     int32                         `json:"local_verdict,omitempty"`
+	LocalVerdictAt   int64                         `json:"local_verdict_at,omitempty"`
+	LocalVerdictTTL  int64                         `json:"local_verdict_ttl_ms,omitempty"`
+	LastLocalProbeAt int64                         `json:"last_local_probe_at,omitempty"`
+
+	// RegistrationAttempts 是最近一小时内的注册尝试时刻；自动
+	// 注册受小时上限与失败退避约束，用户手动重置不受惩罚性冷却
+	// 阻挡，但尝试仍记账。
+	RegistrationAttempts []int64 `json:"registration_attempts,omitempty"`
+	RegistrationFailures int     `json:"registration_failures,omitempty"`
+	RegistrationRetryAt  int64   `json:"registration_retry_at,omitempty"`
+
+	// IdentityFailureStreak 只统计核心接口的确定设备拒绝、已证实
+	// 端点的 110001 与整轮播放全空；非关键接口失败不计数。达到
+	// 阈值后通过 ErrManualResetRecommended 提示用户手动重置，
+	// LastManualResetPromptAt 限制提示频率。
+	IdentityFailureStreak   int    `json:"identity_failure_streak,omitempty"`
+	LastIdentityFailureAt   int64  `json:"last_identity_failure_at,omitempty"`
+	LastIdentityFailureKind string `json:"last_identity_failure_kind,omitempty"`
+	LastManualResetPromptAt int64  `json:"last_manual_reset_prompt_at,omitempty"`
+}
+
+// ChannelHealthState 是单条播放通道的持久化健康状态。
+type ChannelHealthState struct {
+	LastSuccess int64 `json:"last_success,omitempty"`
+	DownUntil   int64 `json:"down_until,omitempty"`
+	ConsecEmpty int   `json:"consec_empty,omitempty"`
 }
 
 // ProfileStore 持久化保存一个匿名档案。

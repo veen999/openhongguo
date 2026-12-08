@@ -27,7 +27,7 @@ type CommentOptions struct {
 // NextStartMs 和 Cursor 填回 CommentOptions 继续调用；HasMore 为假或
 // 某窗没有条目时即到底。匿名身份下发的条数可能少于 ReportedCount。
 func (c *Client) CommentList(ctx context.Context, episodeID, seriesID string, opts CommentOptions) (*model.CommentPage, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.CommentPage, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.CommentPage, error) {
 		if !validID(episodeID) {
 			return nil, fmt.Errorf("invalid episode ID")
 		}
@@ -86,7 +86,7 @@ type PanelCommentOptions struct {
 // 调用方把返回的 Cursor 填回 PanelCommentOptions 继续调用，HasMore
 // 为假即到底。
 func (c *Client) CommentPanelList(ctx context.Context, episodeID, seriesID string, opts PanelCommentOptions) (*model.CommentPanelPage, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.CommentPanelPage, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.CommentPanelPage, error) {
 		if !validID(episodeID) {
 			return nil, fmt.Errorf("invalid episode ID")
 		}
@@ -136,7 +136,7 @@ type ReplyCommentOptions struct {
 // （条目带昵称、头像、发布时间、点赞数），复用面板解析。翻页由调用方
 // 把返回的 Cursor 填回 ReplyCommentOptions 继续调用。
 func (c *Client) CommentReplyList(ctx context.Context, commentID, episodeID, seriesID string, opts ReplyCommentOptions) (*model.CommentPanelPage, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.CommentPanelPage, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.CommentPanelPage, error) {
 		if !validID(commentID) {
 			return nil, fmt.Errorf("invalid comment ID")
 		}

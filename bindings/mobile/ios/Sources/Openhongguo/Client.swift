@@ -114,7 +114,7 @@ public struct ClientOptions: Sendable {
 
     public init(
         apiOrigin: String? = nil, registerOrigin: String? = nil, distributionOrigin: String? = nil,
-        retryAttempts: Int = 3, deviceResets: Int = 2, device: Device? = nil,
+        retryAttempts: Int = 3, deviceResets: Int = 0, device: Device? = nil,
         signerUrl: String? = nil, signerToken: String? = nil, logger: (@Sendable (String) -> Void)? = nil
     ) {
         self.apiOrigin = apiOrigin
@@ -369,7 +369,7 @@ public final class OpenhongguoClient: Sendable {
         return PlaybackResult(playback: r.playback, contentKey: r.contentKey, contentKeyError: r.contentKeyError)
     }
 
-    /// 丢弃当前匿名设备，下次请求时重新注册。
+    /// 用户手动重置匿名身份并立即注册新统一身份；只能由用户明确触发。
     public func resetDevice() async throws {
         let _: Nothing? = try await optional("resetDevice")
     }

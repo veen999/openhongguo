@@ -27,7 +27,7 @@ type SeriesReviewOptions struct {
 // （见 model.SeriesReviewPage）。seriesID 是某一季的剧 id（book_id），
 // 剧评按季独立。翻页把返回的 Cursor 填回继续调用，HasMore 为假即到底。
 func (c *Client) SeriesReviews(ctx context.Context, seriesID string, opts SeriesReviewOptions) (*model.SeriesReviewPage, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.SeriesReviewPage, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.SeriesReviewPage, error) {
 		if strings.TrimSpace(seriesID) == "" || strings.TrimSpace(seriesID) == "0" || !validID(seriesID) {
 			return nil, fmt.Errorf("invalid series ID: series reviews need the real series ID as book_id")
 		}
@@ -68,7 +68,7 @@ type SeriesReviewReplyOptions struct {
 // 2026-12-05 匿名实测）。响应形状与分集回复流相同，复用其解析；
 // 条目复用面板条目模型。翻页把返回的 Cursor 填回继续调用。
 func (c *Client) SeriesReviewReplies(ctx context.Context, commentID, seriesID string, opts SeriesReviewReplyOptions) (*model.CommentPanelPage, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.CommentPanelPage, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.CommentPanelPage, error) {
 		if !validID(commentID) {
 			return nil, fmt.Errorf("invalid comment ID")
 		}
@@ -109,7 +109,7 @@ func (c *Client) SeriesReviewReplies(ctx context.Context, commentID, seriesID st
 // 本身如此。无剧评的剧 Context/计数为空、HasFirst 为假，调用方据此
 // 不显示入口行。2026-12-04/05 匿名实测。
 func (c *Client) SeriesReviewSummary(ctx context.Context, seriesID string) (*model.SeriesReviewSummary, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.SeriesReviewSummary, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.SeriesReviewSummary, error) {
 		if strings.TrimSpace(seriesID) == "" || strings.TrimSpace(seriesID) == "0" || !validID(seriesID) {
 			return nil, fmt.Errorf("invalid series ID: series review summary needs the real series ID as book_id")
 		}

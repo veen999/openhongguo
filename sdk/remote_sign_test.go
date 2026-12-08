@@ -17,7 +17,7 @@ func (s *remoteStubStore) Load(context.Context) (*DeviceProfile, error) {
 }
 
 func (s *remoteStubStore) Save(_ context.Context, p *DeviceProfile) error { s.p = p; return nil }
-func (s *remoteStubStore) Reset(context.Context) error                     { s.p = nil; return nil }
+func (s *remoteStubStore) Reset(context.Context) error                    { s.p = nil; return nil }
 
 type remoteStubTransport struct {
 	handler func(req *Request) (*Response, error)

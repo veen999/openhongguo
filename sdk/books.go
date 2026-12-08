@@ -21,7 +21,7 @@ import (
 // 路径和请求类取自 APK：GetNewCategoryFrontPageRequest 发往
 // /reading/bookapi/new_category/front/v:version/。
 func (c *Client) Categories(ctx context.Context, categoryID string) (*model.CategoryPage, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.CategoryPage, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.CategoryPage, error) {
 		if strings.TrimSpace(categoryID) == "" {
 			return nil, fmt.Errorf("missing category ID")
 		}
@@ -55,7 +55,7 @@ type LandingOptions struct {
 // CategoryLanding 加载书籍分类下列表的一页，以及它的筛选面板。
 // 这些行是书（小说），不是短剧。
 func (c *Client) CategoryLanding(ctx context.Context, categoryID string, opts LandingOptions) (*model.CategoryPage, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.CategoryPage, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.CategoryPage, error) {
 		if strings.TrimSpace(categoryID) == "" {
 			return nil, fmt.Errorf("missing category ID")
 		}
@@ -101,7 +101,7 @@ func (c *Client) CategoryLanding(ctx context.Context, categoryID string, opts La
 // 端点直读（端点将来放数据时优先命中）。列表为空是正常结果
 // 而非错误。
 func (c *Client) RelatedVideo(ctx context.Context, bookID string) ([]model.RelatedVideo, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]model.RelatedVideo, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) ([]model.RelatedVideo, error) {
 		if !validID(bookID) {
 			return nil, fmt.Errorf("invalid book ID %q", bookID)
 		}
@@ -174,7 +174,7 @@ func (c *Client) cellChangeRaw(ctx context.Context, p *DeviceProfile, cellID, pl
 // bookmall/cell/change/v74532/?cell_id=…&plan_id=…（两个 id 来自
 // 557 子 cell 的 cell_url），返回原始响应字节。
 func (c *Client) CellChangeRaw(ctx context.Context, cellID, planID string) ([]byte, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]byte, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) ([]byte, error) {
 		p, err := c.ensureSearchGuest(ctx)
 		if err != nil {
 			return nil, err
@@ -241,7 +241,7 @@ func (c *Client) planFromRawExtra(ctx context.Context, p *DeviceProfile, seriesI
 // PlanFromRaw 返回指定 from 的 plan 请求原始响应体，供探针核对不同
 // from 下 506 格的 cell_id 是否相同。不是给 App 用的常驻接口。
 func (c *Client) PlanFromRaw(ctx context.Context, seriesID, from string) ([]byte, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]byte, error) {
+	return withIdentityGuard(ctx, c, false, func(ctx context.Context) ([]byte, error) {
 		if !validID(seriesID) {
 			return nil, fmt.Errorf("invalid series ID %q", seriesID)
 		}
@@ -284,7 +284,7 @@ func (c *Client) cellChangeGuessRaw(ctx context.Context, p *DeviceProfile, cellI
 // 为空时照传空值，session_id 为空时不传；不带 plan_id，按文档参数）。
 // 返回原始响应字节。
 func (c *Client) CellChangeGuessRaw(ctx context.Context, cellID, relatedBookID string, filterIDs []string, sessionID string) ([]byte, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]byte, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) ([]byte, error) {
 		if cellID == "" {
 			return nil, fmt.Errorf("empty cell ID")
 		}
@@ -303,7 +303,7 @@ func (c *Client) CellChangeGuessRaw(ctx context.Context, cellID, relatedBookID s
 // extraParams 由探针传入，便于对照 detail_page_recommend 与
 // detail_page_more_related。不是给 App 用的常驻接口。
 func (c *Client) PlanGuessOfficialRaw(ctx context.Context, seriesID, from, extraParams string) ([]byte, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]byte, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) ([]byte, error) {
 		if !validID(seriesID) {
 			return nil, fmt.Errorf("invalid series ID %q", seriesID)
 		}
@@ -322,7 +322,7 @@ func (c *Client) PlanGuessOfficialRaw(ctx context.Context, seriesID, from, extra
 // 不传，非 nil 时照传（探针对照用）。extraParams 为空时不传。
 // 不是给 App 用的常驻接口。
 func (c *Client) CellChangeGuessOfficialRaw(ctx context.Context, cellID string, offset int64, sessionID, relatedBookID, extraParams string, filterIDs []string) ([]byte, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]byte, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) ([]byte, error) {
 		if cellID == "" {
 			return nil, fmt.Errorf("empty cell ID")
 		}
@@ -389,7 +389,7 @@ func memberCategory(s *model.Series) string {
 
 // guessYouLikeTimeout 是 GuessYouLike 一次调用的总预算：一次续拉 =
 // plan（仅首轮）+ cell/change + 批量详情，设备被拒时
-// withFreshDevice 还会整条重调最多 2 次；单次 HTTP 30s 超时只管单
+// 身份守卫不会重调、不会换身份；单次 HTTP 30s 超时只管单
 // 请求，不管整条链。健康调用约 1s/轮（探针 probe-guess-v2.txt：
 // cell/change 每轮 0.9–1.3s）；无总预算时，一次续拉能
 // 在手机上拖几分钟，App 的 loadingMore 一直 true、尾部骨架一直转、
@@ -403,7 +403,7 @@ const guessYouLikeTimeout = 30 * time.Second
 // 与 has_more；切到别的剧即重开会话。seen 只作本地去重（官方不
 // 带 filter_ids，出新靠 offset/session 线程 + extra_params）。
 // 会话绑定建立时的设备代际与身份：手机身份被拒后
-// withFreshDevice/其它调用会换新身份，旧 cell/session/offset 在
+// 用户手动重置后身份变化，旧 cell/session/offset 在
 // 新身份下续拉可能只回重复批，故身份一变就重走 plan 建新会话。
 // 只在 Client.guessMu 保护下读写；App 侧的 sdk 是进程内单例
 // （HongguoApp.sdk），会话在详情页的多次续拉之间保持。
@@ -445,19 +445,18 @@ type guessSession struct {
 // ——否则 plan 明明成功、用户却整区空白。首轮 plan 为空且
 // cell/change 失败、或续拉 cell/change 失败，返回 nil + err 且不
 // 推进会话，App 的重试原样重发同一轮，不丢、不跳。设备类错误
-// 仍由 withFreshDevice 换身份重调整条闭包；重调时会话因身份代际
-// 变化判为 fresh，重走 plan，而不是拿旧 cell/filter 在新身份下
-// 续拉。推荐位每次轮换，不缓存；作者/点赞数/评论数接口里没有，
+// 不换身份、不重调：失败原样上抛，会话不推进，用户手动重置后
+// 会话因身份代际变化判为 fresh 并重走 plan。推荐位每次轮换，不缓存；作者/点赞数/评论数接口里没有，
 // 不返回。
 // 会话推进只在本轮内容确定后发生（首轮含 plan-only 降级），且
-// 推进后不再有网络调用——withFreshDevice 只在设备类错误时重调整
-// 条闭包，重调发生在推进之前，故重试不会让已记入的内容丢出 feed。
+// 推进后不再有网络调用，失败不重调整条闭包，已记入内容不会
+// 因重试丢出 feed。
 // 并发调用切走了会话（另一部剧的详情页正在拉）时本批作废，返回
 // 空列表、不记入：App 侧去重 + 0 新 streak 会兜住。
 func (c *Client) GuessYouLike(ctx context.Context, seriesID string) (*model.GuessYouLike, error) {
 	ctx, cancel := context.WithTimeout(ctx, guessYouLikeTimeout)
 	defer cancel()
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) (*model.GuessYouLike, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.GuessYouLike, error) {
 		if !validID(seriesID) {
 			return nil, fmt.Errorf("invalid series ID %q", seriesID)
 		}
@@ -468,7 +467,7 @@ func (c *Client) GuessYouLike(ctx context.Context, seriesID string) (*model.Gues
 		gen := c.resetter.generation()
 		identityKey := p.DeviceID + "/" + p.InstallID
 		// 会话：同剧、同身份续拉复用 cell_id + session_id +
-		// offset/has_more 线程；切剧、首次调用或身份已轮换时先
+		// offset/has_more 线程；切剧、首次调用或用户手动重置身份后先
 		// plan 拿 506 格的混排与 cell_id 重开会话。
 		c.guessMu.Lock()
 		fresh := c.guessSession == nil || c.guessSession.seriesID != seriesID ||
@@ -531,8 +530,7 @@ func (c *Client) GuessYouLike(ctx context.Context, seriesID string) (*model.Gues
 			return nil, ccErr
 		}
 		// 首轮 ccErr != nil 但 plan 有内容：降级返回 plan 首批并在
-		// 下面建会话，续拉再重试 cell/change（设备类错误届时由
-		// withFreshDevice 换身份、会话随身份重开）。
+		// 下面建会话，续拉以同一身份原样重试 cell/change。
 		// .heic 兜底与帖子成员补全：首屏 507 + 本轮 507 + 帖子成员
 		// 一次批量详情取 JPEG 封面/标题/集数，失败不影响主结果。
 		batchIDs := make([]string, 0, len(planDramas)+len(dramas))
@@ -704,7 +702,7 @@ func (c *Client) ResetGuessYouLike() {
 // 检查 video_data 条目里除已映射字段外是否还带有家族标识（如合集 id、
 // 小说 id）。不是给 App 用的常驻接口。
 func (c *Client) PlanRelatedRaw(ctx context.Context, seriesID string) ([]byte, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]byte, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) ([]byte, error) {
 		if !validID(seriesID) {
 			return nil, fmt.Errorf("invalid series ID %q", seriesID)
 		}
@@ -758,7 +756,7 @@ func (c *Client) PlanRelatedRaw(ctx context.Context, seriesID string) ([]byte, e
 // 废土 S4）的唯一标志就是集数为 0，见 model.RelatedWork。
 // 无跨改编时返回空列表，调用方据此整区不显示。
 func (c *Client) RelatedWorks(ctx context.Context, seriesID string) ([]model.RelatedWork, error) {
-	return withFreshDevice(ctx, c, false, func(ctx context.Context) ([]model.RelatedWork, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) ([]model.RelatedWork, error) {
 		if !validID(seriesID) {
 			return nil, fmt.Errorf("invalid series ID %q", seriesID)
 		}

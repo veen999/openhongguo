@@ -1,0 +1,264 @@
+package sdk
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/beilunyang/openhongguo/internal/protocol"
+	"github.com/beilunyang/openhongguo/sdk/model"
+)
+
+// identityTestStore 深拷贝档案，模拟落盘后重启读取。
+type identityTestStore struct{ p *DeviceProfile }
+
+func cloneProfile(p *DeviceProfile) *DeviceProfile {
+	if p == nil {
+		return nil
+	}
+	raw, _ := json.Marshal(p)
+	var out DeviceProfile
+	_ = json.Unmarshal(raw, &out)
+	return &out
+}
+
+func (s *identityTestStore) Load(context.Context) (*DeviceProfile, error) {
+	if s.p == nil {
+		return nil, ErrProfileNotFound
+	}
+	return cloneProfile(s.p), nil
+}
+
+func (s *identityTestStore) Save(_ context.Context, p *DeviceProfile) error {
+	s.p = cloneProfile(p)
+	return nil
+}
+
+func (s *identityTestStore) Reset(context.Context) error { s.p = nil; return nil }
+
+func legacyProfile() *DeviceProfile {
+	dev := model.DefaultDevice
+	return &DeviceProfile{
+		CDID: "cdid-legacy", OpenUDID: "open-legacy", ClientUDID: "client-legacy",
+		OAID: "oaid-legacy", ReqID: "req-legacy",
+		DeviceID: "111222333", InstallID: "444555666", DeviceToken: "token-legacy",
+		TTReq: "ticket-legacy", StoreRegion: "cn", StoreRegionSrc: "did",
+		CreatedAt: time.UnixMilli(1_700_000_000_000).UTC(),
+		Device:    &dev,
+	}
+}
+
+func TestLegacyProfileMigratesInPlaceWithoutRegistration(t *testing.T) {
+	store := &identityTestStore{p: legacyProfile()}
+	var registers atomic.Int32
+	c, err := NewClient(Options{
+		Transport: remoteStubTransport{handler: func(req *Request) (*Response, error) {
+			if strings.Contains(req.URL, "device_register") {
+				registers.Add(1)
+			}
+			return jsonResponse(200, map[string]any{"code": 0}), nil
+		}},
+		ProfileStore: store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.ensureGuest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if registers.Load() != 0 {
+		t.Fatalf("registers = %d, want 0 on upgrade", registers.Load())
+	}
+	if p.DeviceID != "111222333" || p.InstallID != "444555666" || p.CDID != "cdid-legacy" {
+		t.Fatalf("identity changed on migration: %+v", p)
+	}
+	if p.State == nil || p.State.Registration != registrationLegacyCatalog {
+		t.Fatalf("state = %+v, want legacy-catalog", p.State)
+	}
+	if store.p.State == nil || store.p.State.Registration != registrationLegacyCatalog {
+		t.Fatalf("persisted state = %+v", store.p.State)
+	}
+}
+
+func TestChannelHealthAndVerdictSurviveRestart(t *testing.T) {
+	now := time.UnixMilli(1_700_000_000_123).UTC()
+	clock := func() time.Time { return now }
+	store := &identityTestStore{p: legacyProfile()}
+	var requests atomic.Int32
+	handler := func(req *Request) (*Response, error) {
+		requests.Add(1)
+		return jsonResponse(200, map[string]any{"code": 0}), nil
+	}
+	c1, err := NewClient(Options{Transport: remoteStubTransport{handler}, ProfileStore: store, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c1.ensureGuest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	c1.channels.recordSuccess(channelTabMulti, now)
+	c1.channels.recordEmpty(channelVideoModelV5, now)
+	c1.recordLocalVerdict(true)
+	if err := c1.flushIdentityState(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟重启：新 Client、同一档案文件。通道健康与新鲜判定
+	// 直接复用，顺序探测零网络请求。
+	c2, err := NewClient(Options{Transport: remoteStubTransport{handler}, ProfileStore: store, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c2.ensureGuest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	plan := c2.channels.plan(now)
+	if plan.preferred != channelTabMulti || !plan.down[channelVideoModelV5] {
+		t.Fatalf("restored plan = %+v", plan)
+	}
+	if verdict, fresh := c2.localVerdictFresh(); !fresh || verdict != localVerdictAlive {
+		t.Fatalf("restored verdict = %d fresh=%v", verdict, fresh)
+	}
+	before := requests.Load()
+	results := c2.ProbePlaybackChannels(context.Background())
+	if requests.Load() != before {
+		t.Fatalf("probe made %d requests with fresh persisted verdict, want 0", requests.Load()-before)
+	}
+	if !results[channelTabMulti] {
+		t.Fatalf("probe results = %v", results)
+	}
+}
+
+func Test110001NoncriticalFailsSoftCorePrompts(t *testing.T) {
+	store := &identityTestStore{p: legacyProfile()}
+	var registers atomic.Int32
+	c, err := NewClient(Options{
+		Transport: remoteStubTransport{handler: func(req *Request) (*Response, error) {
+			if strings.Contains(req.URL, "device_register") {
+				registers.Add(1)
+			}
+			return &Response{StatusCode: 200, Headers: map[string]string{},
+				Body: []byte(`{"code":110001,"message":"未知异常"}`)}, nil
+		}},
+		ProfileStore: store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	// 评论（非关键）110001：降级报错，不计数、不提示、不注册。
+	if _, err := c.CommentList(ctx, "7100000000000201", "7100000000000101", CommentOptions{}); err == nil ||
+		errors.Is(err, ErrManualResetRecommended) || errors.Is(err, ErrDeviceRejected) {
+		t.Fatalf("comment err = %v, want plain downgraded error", err)
+	}
+	if got := c.identityFailureStreak.Load(); got != 0 {
+		t.Fatalf("streak after noncritical 110001 = %d, want 0", got)
+	}
+	// video_detail（已证实端点）110001：第一轮计数不提示，
+	// 第二轮提示手动重置；全程不注册。
+	if _, err := c.GetSeries(ctx, "7100000000000101"); !errors.Is(err, ErrDeviceRejected) ||
+		errors.Is(err, ErrManualResetRecommended) {
+		t.Fatalf("first detail err = %v", err)
+	}
+	if _, err := c.GetSeries(ctx, "7100000000000101"); !errors.Is(err, ErrManualResetRecommended) {
+		t.Fatalf("second detail err = %v, want manual reset recommended", err)
+	}
+	if registers.Load() != 0 {
+		t.Fatalf("registers = %d, want 0", registers.Load())
+	}
+	if store.p.DeviceID != "111222333" {
+		t.Fatalf("device id changed: %s", store.p.DeviceID)
+	}
+}
+
+func TestRegistrationFailureBackoffAndManualBypass(t *testing.T) {
+	now := time.UnixMilli(1_700_000_000_123).UTC()
+	clock := func() time.Time { return now }
+	store := &identityTestStore{}
+	var registers atomic.Int32
+	failRegister := atomic.Bool{}
+	failRegister.Store(true)
+	c, err := NewClient(Options{
+		Transport: remoteStubTransport{handler: func(req *Request) (*Response, error) {
+			if strings.Contains(req.URL, "device_register") {
+				registers.Add(1)
+				if failRegister.Load() {
+					return &Response{StatusCode: 429, Headers: map[string]string{}, Body: []byte(`{}`)}, nil
+				}
+				return &Response{StatusCode: 200, Headers: map[string]string{"Set-Cookie": "ttreq=ticket"},
+					Cookies: map[string]string{"ttreq": "ticket", "store-region": "cn", "store-region-src": "did"},
+					Body:    []byte(`{"device_id_str":"999888","install_id_str":"777666","device_token":"tok"}`)}, nil
+			}
+			return jsonResponse(200, map[string]any{"code": 0}), nil
+		}},
+		ProfileStore: store,
+		Clock:        clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	// 首次注册失败计入退避连击。
+	if _, err := c.ensureGuest(ctx); !errors.Is(err, ErrRegistrationBackoff) {
+		t.Fatalf("first register err = %v", err)
+	}
+	if registers.Load() != 1 || store.p.State.RegistrationFailures != 1 {
+		t.Fatalf("registers=%d failures=%d", registers.Load(), store.p.State.RegistrationFailures)
+	}
+	// 退避内自动重试不发网络请求。
+	if _, err := c.ensureGuest(ctx); !errors.Is(err, ErrRegistrationBackoff) {
+		t.Fatalf("backoff err = %v", err)
+	}
+	if registers.Load() != 1 {
+		t.Fatalf("registers during backoff = %d, want 1", registers.Load())
+	}
+	// 用户手动重置绕过退避，立即注册。
+	failRegister.Store(false)
+	if err := c.ResetDevice(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if registers.Load() != 2 || store.p.DeviceID != "999888" {
+		t.Fatalf("registers=%d device=%s", registers.Load(), store.p.DeviceID)
+	}
+	if store.p.State.Registration != registrationUnifiedEnriched {
+		t.Fatalf("registration = %q", store.p.State.Registration)
+	}
+}
+
+func TestRegistrationHourlyCapBlocksAutomaticOnly(t *testing.T) {
+	now := time.UnixMilli(1_700_000_000_123).UTC()
+	st := &IdentityState{RegistrationAttempts: []int64{
+		now.Add(-10 * time.Minute).UnixMilli(),
+		now.Add(-5 * time.Minute).UnixMilli(),
+		now.Add(-time.Minute).UnixMilli(),
+	}}
+	if until := registrationBackoffUntil(st, now, false); until.IsZero() {
+		t.Fatal("automatic registration should be capped")
+	}
+	if until := registrationBackoffUntil(st, now, true); !until.IsZero() {
+		t.Fatalf("manual reset must bypass cap, until=%v", until)
+	}
+	// 失败退避随连击增长并封顶。
+	if got := registrationFailureBackoff(1); got != 30*time.Second {
+		t.Fatalf("backoff(1) = %v", got)
+	}
+	if got := registrationFailureBackoff(99); got != 5*time.Minute {
+		t.Fatalf("backoff(99) = %v", got)
+	}
+}
+
+func TestClassify110001OnlyVideoDetail(t *testing.T) {
+	noncritical := &CodeError{Code: 110001, Kind: protocol.KindUnknown, Path: protocol.PathPlan}
+	if _, _, counts := classifyIdentityFailure(noncritical, identityPolicyCore); counts {
+		t.Fatal("110001 on plan must not count as identity failure")
+	}
+	proven := &CodeError{Code: 110001, Kind: protocol.KindDeviceRejected, Path: protocol.PathSeries}
+	if _, definitive, counts := classifyIdentityFailure(proven, identityPolicyCore); !counts || definitive {
+		t.Fatalf("video_detail 110001 counts=%v definitive=%v", counts, definitive)
+	}
+}

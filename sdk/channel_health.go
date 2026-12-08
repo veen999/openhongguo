@@ -13,7 +13,7 @@ import (
 // 发放通道在 POST 与 GET 之间换过（2026-11-16 起 v5 POST 发放、旧
 // 通道全空；2026-11-20 又出现 v5 全天空返而 tab 多集 GET 在发放的
 // 时段）。取址链若每次都从链首逐个试，死通道的空请求与随之而来的
-// 身份丢弃/重注册会让每次取址都白付一遍。这里按通道记最近成败：
+// 通道失败若误判成身份问题会让每次取址都白付一遍。这里按通道记最近成败：
 // 空发放的通道标 down 一段时间，链首选最近成功的通道、跳过 down
 // 的通道；全部 down 时不跳过（相位随时翻转，必须整链重探）。
 
@@ -28,12 +28,12 @@ const (
 	channelVideoModelV5 = "videomodelv5"
 	channelV5           = "v5"
 	channelPlayerV1     = "playerv1"
-	channelTabMulti = "tabmulti"
-	channelPlayer   = "player"
-	channelMultiV2  = "multiv2"
-	channelMulti    = "multi"
-	channelTab      = "tab"
-	channelV5Batch  = "v5batch"
+	channelTabMulti     = "tabmulti"
+	channelPlayer       = "player"
+	channelMultiV2      = "multiv2"
+	channelMulti        = "multi"
+	channelTab          = "tab"
+	channelV5Batch      = "v5batch"
 )
 
 // resolveChannelOrder 是单集取址链里通道的经典顺序（健康计划的基准
@@ -49,7 +49,8 @@ type channelState struct {
 }
 
 // channelHealth 是 Client 上的通道健康表。零值可直接用；全部状态由
-// mu 保护，下载并发取址可安全共用。
+// mu 保护，下载并发取址可安全共用。状态随身份持久化，冷启动
+// 直接复用，不再靠启动齐射重新发现活通道。
 type channelHealth struct {
 	mu        sync.Mutex
 	states    map[string]*channelState
@@ -89,6 +90,57 @@ func (h *channelHealth) recordEmpty(name string, now time.Time) {
 	st.downUntil = now.Add(channelDownDuration)
 }
 
+// reset 清空健康表（用户手动重置身份时调用）。
+func (h *channelHealth) reset() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.states = nil
+	h.preferred = ""
+}
+
+// restore 从持久化状态恢复健康表。
+func (h *channelHealth) restore(preferred string, states map[string]ChannelHealthState) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.preferred = preferred
+	h.states = make(map[string]*channelState, len(states))
+	for name, st := range states {
+		copied := &channelState{consecEmpty: st.ConsecEmpty}
+		if st.LastSuccess > 0 {
+			copied.lastSuccess = time.UnixMilli(st.LastSuccess)
+		}
+		if st.DownUntil > 0 {
+			copied.downUntil = time.UnixMilli(st.DownUntil)
+		}
+		h.states[name] = copied
+	}
+}
+
+// snapshot 导出可持久化的健康状态。
+func (h *channelHealth) snapshot() (string, map[string]ChannelHealthState) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make(map[string]ChannelHealthState, len(h.states))
+	for name, st := range h.states {
+		saved := ChannelHealthState{ConsecEmpty: st.consecEmpty}
+		if !st.lastSuccess.IsZero() {
+			saved.LastSuccess = st.lastSuccess.UnixMilli()
+		}
+		if !st.downUntil.IsZero() {
+			saved.DownUntil = st.downUntil.UnixMilli()
+		}
+		out[name] = saved
+	}
+	return h.preferred, out
+}
+
+// preferredChannel 返回当前首选通道（可能为空）。
+func (h *channelHealth) preferredChannel() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.preferred
+}
+
 // isDown 报告通道当前是否处于 down 窗口内。
 func (h *channelHealth) isDown(name string, now time.Time) bool {
 	h.mu.Lock()
@@ -98,8 +150,8 @@ func (h *channelHealth) isDown(name string, now time.Time) bool {
 }
 
 // chainPlan 是取址链开始时按健康状态定下的本轮尝试计划（快照）：
-// 本轮内新记的 down 不改变本轮计划——链中的新鲜身份重试等结构靠
-// 完整走完一轮来恢复身份，不能被中途的标记截断。
+// 本轮内新记的 down 不改变本轮计划，整轮按同一身份走完既定
+// 路由，不因单通道空返中途换身份或截断。
 type chainPlan struct {
 	down      map[string]bool
 	allDown   bool
@@ -151,6 +203,7 @@ func (p chainPlan) attempt(name string) bool {
 func (c *Client) noteChannelOutcome(ctx context.Context, name string, playback *model.Playback, err error) {
 	if playback != nil {
 		c.channels.recordSuccess(name, c.clock())
+		c.schedulePersistIdentityState()
 		return
 	}
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -160,4 +213,5 @@ func (c *Client) noteChannelOutcome(ctx context.Context, name string, playback *
 		return
 	}
 	c.channels.recordEmpty(name, c.clock())
+	c.schedulePersistIdentityState()
 }

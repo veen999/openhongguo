@@ -111,7 +111,7 @@ func TestCallErrors(t *testing.T) {
 		name, origin, method, args, code string
 		retryable                        bool
 	}{
-		{"rate limited", srv.URL + "/limited", "search", `["短剧"]`, "RATE_LIMITED", true},
+		{"registration rate limited backs off", srv.URL + "/limited", "search", `["短剧"]`, "REGISTRATION_BACKOFF", true},
 		{"unknown method", srv.URL, "nope", `[]`, "INVALID_OPTIONS", false},
 		{"bad arguments", srv.URL, "search", `[1]`, "INVALID_OPTIONS", false},
 		{"bad JSON", srv.URL, "search", `{`, "INVALID_OPTIONS", false},
