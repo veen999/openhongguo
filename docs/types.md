@@ -183,6 +183,7 @@ Episode 是一个公开列出的分集。Number 对调用方从 1 开始。
 | `series_id` | `seriesId` | string |  |
 | `number` | `number` | int |  |
 | `title` | `title` | string |  |
+| `duration_ms` | `durationMs` | int64 |  |
 | `playable` | `playable` | bool | 服务端禁止播放该分集时，Playable 为 false（video_list[].disable_play）。 |
 | `vertical` | `vertical` | bool | Vertical 标记竖屏画幅的分集。 |
 | `is_new` | `isNew` | bool | IsNew 标记本次更新中发布的分集。 |
@@ -638,7 +639,7 @@ RelatedWork 是 plan 接口 show_type=547 格里的一部相关作品：SeriesID
 | `tag_text` | `tagText` | string |  |
 | `vertical` | `vertical` | bool |  |
 | `upcoming` | `upcoming` | bool |  |
-| `season_count` | `seasonCount` | int | SeasonCount 是同 IP 该部剧的真实季数：系列剧行（Seasons，与详情页选季同一份数据）给出的季数，不是本次 plan 返回里数出来的条数——plan 每次只抽一部分季回来。 |
+| `season_count` | `seasonCount` | int | SeasonCount 是同 IP 该部剧相关行显示的季数：已上线季的行数，取系列剧行（Seasons，与详情页选季同一份数据）逐行判已上线后得出，待上线/预约季不计（用户 2026-12-08 定）；季表缺号也按实际行数算（如聚宝仙盆无 S7 行、已上线 15 行，显示 15）。不是本次 plan 返回里数出来的条数—— plan 每次只抽一部分季回来。全未上线时为 0，调用方据此不显示季数。 |
 
 ### ReviewAiItem
 
@@ -830,8 +831,9 @@ Stream 是媒体模型中的一个表示形式。Protected 标记官方客户端
 | `height` | `height` | int |  |
 | `bitrate` | `bitrate` | int64 | Bitrate 的单位是 bit/s；Size 是文件大小，单位是字节。 |
 | `size` | `size` | int64 |  |
-| `url` | `url` | string | BackupURL 是同一文件的第二个 CDN 地址。 |
+| `url` | `url` | string | BackupURL 是同一文件的第二个 CDN 地址（BackupURLs 的首个，为旧调用方保留）；BackupURLs 是全部备用 CDN 地址（不含 URL 本身、已去重），下载传输在主地址限速/失败时逐个轮换。 |
 | `backup_url` | `backupUrl` | string |  |
+| `backup_urls` | `backupUrls` | string 列表 |  |
 | `hls` | `hls` | bool | HLS 标记 m3u8 播放列表；Dash 标记分段（DASH）的表示形式。 |
 | `dash` | `dash` | bool |  |
 | `protected` | `protected` | bool |  |

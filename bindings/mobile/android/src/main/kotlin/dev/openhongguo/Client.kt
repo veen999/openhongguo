@@ -308,9 +308,17 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
     suspend fun categoryLanding(categoryId: String, options: LandingOptions = LandingOptions()): CategoryPage =
         CategoryPage.fromJson(call("categoryLanding", categoryId, options.toJson()).asObject())
 
-    /** 一集的播放模型；加密剧集同时给出内容密钥。 */
-    suspend fun resolvePlayback(episodeId: String): PlaybackResult {
-        val o = call("resolvePlayback", episodeId).asObject()
+    /**
+     * 一集的播放模型；加密剧集同时给出内容密钥。
+     * forDownload=true 为下载取址：一致形状通道优先，链接等级与
+     * 统一身份一致、不易撞 CDN 突发限速；播放取址保持默认链序。
+     */
+    suspend fun resolvePlayback(episodeId: String, forDownload: Boolean = false): PlaybackResult {
+        val o = if (forDownload) {
+            call("resolvePlayback", episodeId, JSONObject().put("for_download", true)).asObject()
+        } else {
+            call("resolvePlayback", episodeId).asObject()
+        }
         return PlaybackResult(
             playback = Playback.fromJson(o.opt("playback").asObject()),
             contentKey = (o.opt("contentKey") as? JSONObject)?.let(ContentKey::fromJson),
@@ -319,8 +327,18 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
     }
 
     /** 多集的播放模型，一次请求批量解析（同一播放身份复用）；results 只含成功的集，errors 逐集给出失败原因。 */
-    suspend fun resolvePlaybackBatch(episodeIds: List<String>): BatchPlaybackResult {
-        val o = call("resolvePlaybackBatch", JSONArray(episodeIds)).asObject()
+    suspend fun resolvePlaybackBatch(
+        episodeIds: List<String>,
+        forDownload: Boolean = false,
+    ): BatchPlaybackResult {
+        val o = if (forDownload) {
+            call(
+                "resolvePlaybackBatch", JSONArray(episodeIds),
+                JSONObject().put("for_download", true),
+            ).asObject()
+        } else {
+            call("resolvePlaybackBatch", JSONArray(episodeIds)).asObject()
+        }
         val results = mutableMapOf<String, PlaybackResult>()
         (o.opt("results") as? JSONObject)?.let { r ->
             for (k in r.keys()) {

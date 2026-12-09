@@ -97,6 +97,13 @@ func (c *Client) Discover(ctx context.Context, opts DiscoverOptions) (*Page[mode
 			next.Offset = "0"
 			more, err := c.cellChange(ctx, p, id, next)
 			if err != nil {
+				// 首轮 cell/change 失败不能把 tab 预加载行一起丢掉：
+				// 有预加载内容就降级返回（无游标、不宣称还有更多，
+				// 调用方刷新时整页重拉）；预加载也为空才原样报错。
+				// 上下文已取消时不掩盖取消。
+				if len(parsed.Items) > 0 && ctx.Err() == nil {
+					return &Page[model.SeriesSummary]{Items: parsed.Items}, nil
+				}
 				return nil, err
 			}
 			parsed.Items = mergeSeries(parsed.Items, more.Items)

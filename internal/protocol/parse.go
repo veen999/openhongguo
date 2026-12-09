@@ -1253,15 +1253,31 @@ func (it playbackItem) stream(seed string) model.Stream {
 	}
 	for _, value := range []string{it.MainURL, it.BackupURL, it.BackupURL1, it.BackupURL2} {
 		decoded, err := playbackURL(value, seed)
-		if err != nil {
+		if err != nil || decoded == "" {
 			continue
 		}
 		if s.URL == "" {
 			s.URL = decoded
-		} else if decoded != s.URL {
-			s.BackupURL = decoded
-			break
+			continue
 		}
+		// 全部备用地址都保留（旧实现只留第一个）：下载传输在主地址
+		// 被 CDN 限速/失败时逐个轮换，地址越多越容易换到不限速的边缘。
+		if decoded == s.URL {
+			continue
+		}
+		seen := false
+		for _, b := range s.BackupURLs {
+			if b == decoded {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			s.BackupURLs = append(s.BackupURLs, decoded)
+		}
+	}
+	if len(s.BackupURLs) > 0 {
+		s.BackupURL = s.BackupURLs[0]
 	}
 	protected, method := it.protection()
 	s.Protected = protected
@@ -1640,7 +1656,7 @@ func ParseAlbumUGC(raw []byte, albumID string) (*model.Album, []model.Episode, e
 			ID: vid, SeriesID: id, Number: i + 1, Title: row.Title,
 			Duration:   time.Duration(row.Duration) * time.Second,
 			DurationMs: int64(row.Duration) * 1000,
-			Playable: playable, Vertical: vertical,
+			Playable:   playable, Vertical: vertical,
 			CoverURL: row.Cover, CoverExpiresAt: URLLifetime(row.Cover),
 			ContentType: model.ContentType(row.ContentType),
 		}

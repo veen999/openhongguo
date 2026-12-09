@@ -2557,9 +2557,12 @@ public struct Stream: Codable, Hashable, Sendable {
     /// Bitrate 的单位是 bit/s；Size 是文件大小，单位是字节。
     public var bitrate: Int
     public var size: Int
-    /// BackupURL 是同一文件的第二个 CDN 地址。
+    /// BackupURL 是同一文件的第二个 CDN 地址（BackupURLs 的首个，
+    /// 为旧调用方保留）；BackupURLs 是全部备用 CDN 地址（不含 URL
+    /// 本身、已去重），下载传输在主地址限速/失败时逐个轮换。
     public var url: String
     public var backupUrl: String
+    public var backupUrls: [String]
     /// HLS 标记 m3u8 播放列表；Dash 标记分段（DASH）的表示形式。
     public var hls: Bool
     public var dash: Bool
@@ -2567,7 +2570,7 @@ public struct Stream: Codable, Hashable, Sendable {
     /// Encryption 是受保护流的加密方案，例如 "cenc-aes-ctr"。
     public var encryption: String
 
-    public init(definition: String = "", quality: String = "", codec: String = "", width: Int = 0, height: Int = 0, bitrate: Int = 0, size: Int = 0, url: String = "", backupUrl: String = "", hls: Bool = false, dash: Bool = false, protected: Bool = false, encryption: String = "") {
+    public init(definition: String = "", quality: String = "", codec: String = "", width: Int = 0, height: Int = 0, bitrate: Int = 0, size: Int = 0, url: String = "", backupUrl: String = "", backupUrls: [String] = [], hls: Bool = false, dash: Bool = false, protected: Bool = false, encryption: String = "") {
         self.definition = definition
         self.quality = quality
         self.codec = codec
@@ -2577,6 +2580,7 @@ public struct Stream: Codable, Hashable, Sendable {
         self.size = size
         self.url = url
         self.backupUrl = backupUrl
+        self.backupUrls = backupUrls
         self.hls = hls
         self.dash = dash
         self.protected = protected
@@ -2593,6 +2597,7 @@ public struct Stream: Codable, Hashable, Sendable {
         case size
         case url
         case backupUrl = "backup_url"
+        case backupUrls = "backup_urls"
         case hls
         case dash
         case protected
@@ -2610,6 +2615,7 @@ public struct Stream: Codable, Hashable, Sendable {
         self.size = try c.decodeIfPresent(Int.self, forKey: .size) ?? 0
         self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
         self.backupUrl = try c.decodeIfPresent(String.self, forKey: .backupUrl) ?? ""
+        self.backupUrls = try c.decodeIfPresent([String].self, forKey: .backupUrls) ?? []
         self.hls = try c.decodeIfPresent(Bool.self, forKey: .hls) ?? false
         self.dash = try c.decodeIfPresent(Bool.self, forKey: .dash) ?? false
         self.protected = try c.decodeIfPresent(Bool.self, forKey: .protected) ?? false

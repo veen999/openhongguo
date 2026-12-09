@@ -1542,3 +1542,99 @@ func TestContentKeyUnwrapsKeyMaterial(t *testing.T) {
 		t.Fatal("nil model accepted")
 	}
 }
+
+// TestDiscoverFirstPageCellChangeFailureKeepsPreload 首轮
+// cell/change 失败时降级返回 tab 预加载行（无游标），不整页
+// 失败；预加载也为空时才原样报错。
+func TestDiscoverFirstPageCellChangeFailureKeepsPreload(t *testing.T) {
+	const session = "feed-session-fixture"
+	tabWithItem := []byte(`{"code":0,"data":{"tab_item":[{"tab_type":16,"title":"推荐","session_id":"` + session + `","client_template":7,"cell_data":[{"cell_id_str":"7100000000000301","show_type":407,"cell_data":[{"video_data":{"series_id":"7100000000000101","video_detail":{"series_title":"Fixture Lantern Court"}}}]}]}]}}`)
+	tabEmpty := []byte(`{"code":0,"data":{"tab_item":[{"tab_type":16,"title":"推荐","session_id":"` + session + `","client_template":7,"cell_data":[{"cell_id_str":"7100000000000301","show_type":407,"cell_data":[]}]}]}}`)
+	for _, tc := range []struct {
+		name    string
+		tab     []byte
+		wantErr bool
+	}{
+		{"preload kept", tabWithItem, false},
+		{"empty preload errors", tabEmpty, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, _ := testClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case protocol.PathRegister:
+					_, _ = w.Write(fixture(t, "register-response.json"))
+				case protocol.PathDiscover:
+					_, _ = w.Write(tc.tab)
+				case protocol.PathCellChange:
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"code":500,"message":"boom"}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			page, err := client.Discover(context.Background(), sdk.DiscoverOptions{})
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("page = %+v, want error when preload is empty", page)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(page.Items) != 1 || page.Items[0].ID != "7100000000000101" || page.Cursor != "" || page.HasMore {
+				t.Fatalf("page = %+v cursor=%q hasMore=%v, want preload only, no cursor", page.Items, page.Cursor, page.HasMore)
+			}
+		})
+	}
+}
+
+// TestGetSeriesBatchPartialFailureKeepsSuccessfulChunks 某一分块
+// 失败保留其余分块的部分结果并返回错误，顺序仍按请求。
+func TestGetSeriesBatchPartialFailureKeepsSuccessfulChunks(t *testing.T) {
+	for _, failCall := range []int{1, 2} {
+		calls := 0
+		client, _ := testClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case protocol.PathRegister:
+				_, _ = w.Write(fixture(t, "register-response.json"))
+			case protocol.PathSeriesBatch:
+				calls++
+				if calls == failCall {
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"code":500,"message":"boom"}`))
+					return
+				}
+				_, _ = w.Write(fixture(t, "series-batch.json"))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		// fixture 的两部剧放在第二分块（failCall=1 时靠后分块成功）
+		// 或第一分块（failCall=2 时靠前分块成功）。
+		var ids []string
+		if failCall == 1 {
+			for i := 0; i < 10; i++ {
+				ids = append(ids, fmt.Sprintf("71000000000099%02d", i))
+			}
+			ids = append(ids, "7100000000000102", "7100000000000101")
+		} else {
+			ids = append(ids, "7100000000000102", "7100000000000101")
+			for i := 0; i < 10; i++ {
+				ids = append(ids, fmt.Sprintf("71000000000099%02d", i))
+			}
+		}
+		got, err := client.GetSeriesBatch(context.Background(), ids)
+		if err == nil {
+			t.Fatalf("failCall=%d: err = nil, want chunk error alongside partial result", failCall)
+		}
+		if len(got) != 2 || got[0].Series.ID != "7100000000000102" || got[1].Series.ID != "7100000000000101" {
+			t.Fatalf("failCall=%d: got = %+v, want partial [0102 0101] in request order", failCall, got)
+		}
+		if calls != 2 {
+			t.Fatalf("failCall=%d: batch calls = %d, want 2 (later chunks still attempted)", failCall, calls)
+		}
+	}
+}

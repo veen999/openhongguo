@@ -22,6 +22,13 @@ const batchV5ChunkSize = 20
 // 返回值是成功解析的播放模型与逐集错误：整体失败时，请求过的每一
 // 集都会出现在 errs 里。
 func (c *Client) ResolvePlaybackBatch(ctx context.Context, ids []string) (map[string]*model.Playback, map[string]error) {
+	return c.ResolvePlaybackBatchWithOptions(ctx, ids, PlaybackOptions{})
+}
+
+// ResolvePlaybackBatchWithOptions 是带取址选项的批量解析：opts 透传给
+// 逐集回退的单集链（下载预解析传 ForDownload，让每集先走一致形状
+// 通道）。批量 v5 POST 本身只在 unidbg 方式下启用，行为不变。
+func (c *Client) ResolvePlaybackBatchWithOptions(ctx context.Context, ids []string, opts PlaybackOptions) (map[string]*model.Playback, map[string]error) {
 	playbacks := make(map[string]*model.Playback)
 	errs := make(map[string]error)
 	seen := make(map[string]bool, len(ids))
@@ -41,7 +48,7 @@ func (c *Client) ResolvePlaybackBatch(ctx context.Context, ids []string) (map[st
 	// v5 POST，传输层会像单集一样对它重签，不必降级。
 	if c.effectiveSigningMode() == SigningModeFrida {
 		for _, id := range uniq {
-			pb, err := c.ResolvePlayback(ctx, id, PlaybackOptions{})
+			pb, err := c.ResolvePlayback(ctx, id, opts)
 			if pb != nil {
 				playbacks[id] = pb
 			} else if err != nil {
@@ -99,7 +106,7 @@ func (c *Client) ResolvePlaybackBatch(ctx context.Context, ids []string) (map[st
 			}
 		}
 		for _, id := range missing {
-			pb, err := c.ResolvePlayback(ctx, id, PlaybackOptions{})
+			pb, err := c.ResolvePlayback(ctx, id, opts)
 			if pb != nil {
 				playbacks[id] = pb
 			} else if err != nil {

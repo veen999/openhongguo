@@ -177,3 +177,36 @@ func TestListDanmakuStartsFromAPlayPosition(t *testing.T) {
 		}
 	}
 }
+
+// TestListDanmakuDurationViaMultiWhenVideoDetailRejected 时长查询
+// 走 seriesDetailOrMulti：video_detail 被 110001 拒绝的身份同身份
+// 换 multi 路由拿选集时长，弹幕照常返回，不整页失败。
+func TestListDanmakuDurationViaMultiWhenVideoDetailRejected(t *testing.T) {
+	multiCalls := 0
+	client, _ := testClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == protocol.PathRegister:
+			_, _ = w.Write(fixture(t, "register-response.json"))
+		case r.URL.Path == protocol.PathSeries:
+			_, _ = w.Write([]byte(`{"code":110001,"message":"device rejected"}`))
+		case r.URL.Path == protocol.PathSeriesDetailV1:
+			multiCalls++
+			_, _ = w.Write(fixture(t, "series-batch.json"))
+		case strings.HasPrefix(r.URL.Path, "/novel/commentapi/comment/list/"):
+			_, _ = w.Write(fixture(t, "danmaku-response.json"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	page, err := client.ListDanmaku(context.Background(), "7100000000000101", "7100000000000201", sdk.DanmakuOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 2 {
+		t.Fatalf("page items = %d, want 2 via multi duration fallback", len(page.Items))
+	}
+	if multiCalls != 1 {
+		t.Fatalf("multi detail calls = %d, want 1", multiCalls)
+	}
+}

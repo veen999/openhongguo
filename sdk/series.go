@@ -36,7 +36,10 @@ const seriesBatchSize = 10
 // 服务端不认识的 ID 会被略去；重复的 ID 只查询一次。
 //
 // 播放器的 multi_video_detail 读取接口为每部短剧返回与 GetSeries 相同的结构；
-// 更长的列表按 seriesBatchSize 分批请求。
+// 更长的列表按 seriesBatchSize 分批请求。某一分块失败不丢弃其余
+// 分块已取到的详情：返回部分结果（按请求顺序）与第一个分块错误，
+// 调用方可用部分结果降级（猜你喜欢封面/成员补全、相关短剧分组）；
+// 全部失败时结果为空、错误非空。
 func (c *Client) GetSeriesBatch(ctx context.Context, seriesIDs []string) ([]model.SeriesDetail, error) {
 	return withIdentityGuard(ctx, c, false, func(ctx context.Context) ([]model.SeriesDetail, error) {
 		var ids []string
@@ -51,25 +54,46 @@ func (c *Client) GetSeriesBatch(ctx context.Context, seriesIDs []string) ([]mode
 			}
 		}
 		found := make(map[string]model.SeriesDetail, len(ids))
+		var firstErr error
 		for start := 0; start < len(ids); start += seriesBatchSize {
+			if ctx.Err() != nil {
+				if firstErr == nil {
+					firstErr = ctx.Err()
+				}
+				break
+			}
 			chunk := ids[start:min(start+seriesBatchSize, len(ids))]
 			body, err := protocol.SeriesBatchBody(chunk)
 			if err != nil {
-				return nil, err
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
 			}
 			p, err := c.ensureSearchGuest(ctx)
 			if err != nil {
-				return nil, err
+				// 身份拿不到时后续分块同样无从发请求，停在这里，
+				// 已取到的部分照常返回。
+				if firstErr == nil {
+					firstErr = err
+				}
+				break
 			}
 			ticket := c.clock().UnixMilli()
 			rawQuery, headers := sign.SignPOST(protocol.PathSeriesBatch, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, body, nil)
 			raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathSeriesBatch+"?"+rawQuery, anonymousHeaders(c, p, ticket, headers), body)
 			if err != nil {
-				return nil, err
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
 			}
 			got, err := protocol.ParseSeriesBatch(raw)
 			if err != nil {
-				return nil, err
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
 			}
 			for id, d := range got {
 				found[id] = d
@@ -81,7 +105,7 @@ func (c *Client) GetSeriesBatch(ctx context.Context, seriesIDs []string) ([]mode
 				out = append(out, d)
 			}
 		}
-		return out, nil
+		return out, firstErr
 	})
 }
 
@@ -367,11 +391,7 @@ func (c *Client) Seasons(ctx context.Context, seriesID string) (*model.Album, er
 			return nil, err
 		}
 		if seasons, err := c.seriesSeasons(ctx, series.ID); err == nil && len(seasons) > 0 {
-			for i := range seasons {
-				if seasons[i].SeriesID == series.ID {
-					seasons[i].Status = series.Status
-				}
-			}
+			seasons = ensureCurrentSeasonRow(seasons, series)
 			sortSeasons(seasons)
 			return &model.Album{
 				ID: series.RelatedAlbumID, Title: seasonBaseTitle(series.Title),
@@ -444,6 +464,40 @@ func (c *Client) Seasons(ctx context.Context, seriesID string) (*model.Album, er
 		out.SeasonCount = len(out.Seasons)
 		return out, nil
 	})
+}
+
+// ensureCurrentSeasonRow 用详情对账季表里的当前季行：季表按锚点
+// 降级——新季上线后以新季为锚只回上一季一行，连自己都不在行里
+// （2026-12-10 探针实测《序列：吃神者3d版》Seasons(S5) 只回 S4）。
+// 当前行在表里但集数为 0 时按详情回填并清预告文案；不在表里且
+// 详情已上线时按详情合成一行。调用方随后 sortSeasons 排序。
+func ensureCurrentSeasonRow(seasons []model.Season, series *model.Series) []model.Season {
+	idx := effectiveRelatedSeasonIndex(series.Title, series.SeasonIndex)
+	for i := range seasons {
+		if seasons[i].SeriesID != series.ID {
+			continue
+		}
+		seasons[i].Status = series.Status
+		if seasons[i].Index <= 0 && idx > 0 {
+			seasons[i].Index = idx
+		}
+		if series.EpisodeCount > 0 {
+			if seasons[i].EpisodeCount <= 0 {
+				seasons[i].EpisodeCount = series.EpisodeCount
+			}
+			seasons[i].OnlineText = ""
+			seasons[i].ReserveText = ""
+		}
+		return seasons
+	}
+	if series.EpisodeCount > 0 && idx > 0 {
+		seasons = append(seasons, model.Season{
+			SeriesID: series.ID, Title: series.Title, Index: idx,
+			CoverURL: series.CoverURL, EpisodeCount: series.EpisodeCount,
+			Status: series.Status,
+		})
+	}
+	return seasons
 }
 
 // seriesSeasons 读取详情页的系列剧行，即带 from=single_col_same_ip_series 的

@@ -59,6 +59,13 @@ type guessHandler struct {
 	ccCalls     int
 	ccQueries   []url.Values
 	failFirstCC bool
+	// failOffset/failTimes：指定 offset 的 cell/change 前
+	// failTimes 次报 110001（模拟服务端 session 失效）。
+	failOffset string
+	failTimes  int
+	// stall：offset=6 的 cell/change 回剧 B 但 next_offset 停在
+	// 6 不前进（has_more 仍真）。
+	stall bool
 }
 
 func (g *guessHandler) handler(t *testing.T) http.Handler {
@@ -83,6 +90,15 @@ func (g *guessHandler) handler(t *testing.T) http.Handler {
 			g.ccQueries = append(g.ccQueries, r.URL.Query())
 			if g.failFirstCC && g.ccCalls == 1 {
 				_, _ = w.Write([]byte(`{"code":110001,"message":"device rejected"}`))
+				return
+			}
+			if g.failTimes > 0 && r.URL.Query().Get("offset") == g.failOffset {
+				g.failTimes--
+				_, _ = w.Write([]byte(`{"code":110001,"message":"device rejected"}`))
+				return
+			}
+			if g.stall && r.URL.Query().Get("offset") == "6" {
+				_, _ = w.Write(cc("7100000000000102", "剧B", "6", true))
 				return
 			}
 			switch r.URL.Query().Get("offset") {
@@ -230,5 +246,93 @@ func TestGuessYouLikeIdentityChangeRestartsSession(t *testing.T) {
 	}
 	if len(again.Dramas) != 1 {
 		t.Fatalf("again dramas = %d, want 1 (fresh plan A, cc repeats it)", len(again.Dramas))
+	}
+}
+
+// TestGuessYouLikeContinuationFailureRebuildsSession 续拉连续
+// 失败 2 次判定服务端 session 失效：第二次失败的同一次调用内
+// 同身份重走 plan 重建，保留 seen/seenPosts（剧 A 与帖子不
+// 重复返回），之后续拉正常出新，不再无限重试同一 offset。
+func TestGuessYouLikeContinuationFailureRebuildsSession(t *testing.T) {
+	g := &guessHandler{failOffset: "6", failTimes: 2}
+	client, _ := testClient(t, g.handler(t))
+	ctx := context.Background()
+	first, err := client.GuessYouLike(ctx, "7707978318166903833")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Dramas) != 1 || len(first.Posts) != 1 {
+		t.Fatalf("first = %+v, want drama A + 1 post", first)
+	}
+	// 第一次续拉失败原样报错（瞬时抖动先原样重试一轮）。
+	if _, err := client.GuessYouLike(ctx, "7707978318166903833"); err == nil {
+		t.Fatal("second err = nil, want continuation failure surfaced once")
+	}
+	if g.planCalls != 1 {
+		t.Fatalf("planCalls = %d, want 1 before threshold", g.planCalls)
+	}
+	// 第二次续拉失败达阈值：同一次调用内重建。重建轮 plan 回
+	// 剧 A + 同一帖子、cc 回剧 A，全部被 seen/seenPosts 拦掉，
+	// 返回空但成功，且线程已推进。
+	third, err := client.GuessYouLike(ctx, "7707978318166903833")
+	if err != nil {
+		t.Fatalf("third err = %v, want rebuild success in same call", err)
+	}
+	if len(third.Dramas) != 0 || len(third.Posts) != 0 {
+		t.Fatalf("third = %+v, want empty (seen dramas/posts not repeated)", third)
+	}
+	if g.planCalls != 2 {
+		t.Fatalf("planCalls = %d, want 2 (session rebuilt via plan)", g.planCalls)
+	}
+	// 重建后续拉正常出新剧 B。
+	fourth, err := client.GuessYouLike(ctx, "7707978318166903833")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fourth.Dramas) != 1 || fourth.Dramas[0].SeriesID != "7100000000000102" {
+		t.Fatalf("fourth dramas = %+v, want [B] after rebuild", fourth.Dramas)
+	}
+}
+
+// TestGuessYouLikeStalledOffsetRebuildsSession offset 不前进
+// （has_more 仍真）连续 2 次后下一轮重建会话，保留 seen 去重，
+// 不再原样重复同一批。
+func TestGuessYouLikeStalledOffsetRebuildsSession(t *testing.T) {
+	g := &guessHandler{stall: true}
+	client, _ := testClient(t, g.handler(t))
+	ctx := context.Background()
+	if _, err := client.GuessYouLike(ctx, "7707978318166903833"); err != nil {
+		t.Fatal(err)
+	}
+	// offset=6 回剧 B 但 next_offset 停在 6：本轮内容照常返回。
+	second, err := client.GuessYouLike(ctx, "7707978318166903833")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Dramas) != 1 || second.Dramas[0].SeriesID != "7100000000000102" {
+		t.Fatalf("second dramas = %+v, want [B]", second.Dramas)
+	}
+	// 再拉同一 offset 又回剧 B（seen 拦掉 = 0 新），第二次
+	// 不前进达阈值，标记重建。
+	third, err := client.GuessYouLike(ctx, "7707978318166903833")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(third.Dramas) != 0 {
+		t.Fatalf("third dramas = %+v, want empty (stalled repeat deduped)", third.Dramas)
+	}
+	if g.planCalls != 1 {
+		t.Fatalf("planCalls = %d, want 1 before rebuild round", g.planCalls)
+	}
+	// 下一轮重走 plan 重建：剧 A/帖子已见不重复返回。
+	fourth, err := client.GuessYouLike(ctx, "7707978318166903833")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.planCalls != 2 {
+		t.Fatalf("planCalls = %d, want 2 (stalled session rebuilt)", g.planCalls)
+	}
+	if len(fourth.Dramas) != 0 || len(fourth.Posts) != 0 {
+		t.Fatalf("fourth = %+v, want empty (seen not repeated after rebuild)", fourth)
 	}
 }

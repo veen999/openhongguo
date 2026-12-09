@@ -3,6 +3,7 @@ package sdk
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -194,12 +195,57 @@ func (p chainPlan) attempt(name string) bool {
 	return p.allDown || !p.down[name]
 }
 
+// isEmptyIssuanceError 报告一次通道失败是否为空发放：服务端回了
+// 响应、却没有给这集的模型。空发放的实际形态（逐通道实现核对）：
+//   - 200 空响应体，readAnonymous 映射为 ErrAnonymousLimited；
+//   - 200 有响应体但无模型：finishMobileV5Playback 的「has no
+//     entry/model for episode」、parseMultiPlayback 的「has no
+//     model for episode」、protocol.ParsePlayback 的「playback
+//     model missing…/unavailable」（video_model 直打与 tab/player
+//     通道）。
+//
+// 其余失败都不证明通道不发放：传输错误（ErrTransport）、HTTP
+// 状态（APIError）、业务码（CodeError：内容下架/限流/参数/验证/
+// 设备被拒）、签名被拒、JSON 解析错误、上下文取消。把它们标
+// down 会让一次网络抖动或一集下架内容毒化通道 45 秒，整链
+// 完整性反而变差。
+func isEmptyIssuanceError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrAnonymousLimited) {
+		return true
+	}
+	// 已分类的错误（传输/HTTP/业务码/哨兵）都不是空发放；
+	// 空发放只剩上面列出的无模型解析形态，按其固定文案识别。
+	var apiErr *APIError
+	var codeErr *CodeError
+	if errors.As(err, &apiErr) || errors.As(err, &codeErr) ||
+		errors.Is(err, ErrTransport) || errors.Is(err, ErrDeviceRejected) ||
+		errors.Is(err, ErrRateLimited) || errors.Is(err, ErrAuthenticationRequired) ||
+		errors.Is(err, ErrSignatureRejected) || errors.Is(err, ErrContentUnavailable) ||
+		errors.Is(err, ErrParamInvalid) || errors.Is(err, ErrChallengeRequired) ||
+		errors.Is(err, ErrSignerUnavailable) || errors.Is(err, ErrEndOfList) {
+		return false
+	}
+	msg := err.Error()
+	for _, shape := range []string{
+		"has no entry for episode",
+		"has no model for episode",
+		"playback model missing",
+		"playback model unavailable",
+	} {
+		if strings.Contains(msg, shape) {
+			return true
+		}
+	}
+	return false
+}
+
 // noteChannelOutcome 把一次通道尝试的结果记进健康跟踪：拿到模型是
-// 成功；空发放标 down。两类结果不归咎于通道、不记录：上下文取消
-// （调用方自己放弃，通道无从判断），与设备被拒 ErrDeviceRejected
-// （身份被服务端拒绝，是身份问题不是通道问题）。注意
-// ErrAnonymousLimited 不在此列：它就是「服务端返回空结果」的信号
-// 本身——200 空响应体在 readAnonymous 里正映射为它——属于空发放。
+// 成功；只有空发放（isEmptyIssuanceError）标 down。上下文取消、
+// 设备被拒、传输/内容/解析类失败都不归咎于通道、不记录——通道
+// 是否发放无从由这类失败判断，标 down 只会误跳活通道。
 func (c *Client) noteChannelOutcome(ctx context.Context, name string, playback *model.Playback, err error) {
 	if playback != nil {
 		c.channels.recordSuccess(name, c.clock())
@@ -209,7 +255,7 @@ func (c *Client) noteChannelOutcome(ctx context.Context, name string, playback *
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return
 	}
-	if errors.Is(err, ErrDeviceRejected) {
+	if !isEmptyIssuanceError(err) {
 		return
 	}
 	c.channels.recordEmpty(name, c.clock())

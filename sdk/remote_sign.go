@@ -232,11 +232,14 @@ var (
 	probationReprobeInterval = 10 * time.Second
 )
 
-// probeTwoChannels 在单身份上顺序单发真实链头部关键通道
-// （v5/playerV1/tabMulti，持久首选置前），任一拿到模型即本地可用。顺序单发是实测最
-// 可靠的确认方式：并发齐射本身会把身份打空。
-func (c *Client) probeTwoChannels(ctx context.Context, p *DeviceProfile, episodeID string) bool {
-	for _, name := range c.probeChannelOrder() {
+// probeLocalChannels 在单身份上顺序单发完整取址链通道
+// （头部 v5/playerV1/tabMulti，持久首选置前；头部全灭再补探
+// 尾部 player/multiV2/multi/tab），任一拿到模型即本地可用。
+// 顺序单发是实测最可靠的确认方式：并发齐射本身会把身份打空。
+// 这是后台复核/恢复路径：下「本地不可用」结论前必须整链探完，
+// 只探头部会把尾部独活的时段误判为本地全灭、长期切远程。
+func (c *Client) probeLocalChannels(ctx context.Context, p *DeviceProfile, episodeID string) bool {
+	for _, name := range c.fullProbeChannelOrder() {
 		if c.probeOneChannel(ctx, p, name, episodeID) {
 			return true
 		}
@@ -245,7 +248,7 @@ func (c *Client) probeTwoChannels(ctx context.Context, p *DeviceProfile, episode
 }
 
 // localChannelsAlive 顺序复核本地是否还有可用通道：同一统一
-// 身份上单发至多两条关键通道；身份尚在试用期时全灭不可信，
+// 身份上单发完整链通道（头部+尾部）；身份尚在试用期时全灭不可信，
 // 间隔复探同一身份到年龄达标。绝不并发齐射，绝不丢弃/重注册
 // 身份——全灭只记本地不可用判定并切远程路由，身份原样保留，
 // 是否重置由用户决定。探测全程绕过传输层重签，测本地签名本身。
@@ -264,7 +267,7 @@ func (c *Client) localChannelsAlive(ctx context.Context, episodeID string) bool 
 	if err != nil {
 		return false
 	}
-	if c.probeTwoChannels(probeCtx, pb, episodeID) {
+	if c.probeLocalChannels(probeCtx, pb, episodeID) {
 		return true
 	}
 	for {
@@ -277,7 +280,7 @@ func (c *Client) localChannelsAlive(ctx context.Context, episodeID string) bool 
 			return false
 		case <-time.After(probationReprobeInterval):
 		}
-		if c.probeTwoChannels(probeCtx, pb, episodeID) {
+		if c.probeLocalChannels(probeCtx, pb, episodeID) {
 			return true
 		}
 	}
@@ -376,7 +379,7 @@ func (c *Client) launchLocalProbeForce(episodeID string, confirm, force bool) {
 // confirmLocalOrFlipAsync 后台顺序复核本地通道并记录确认判定
 // （recordLocalVerdict，有效期 180 秒，生效方式随之同步）：播放
 // 本地失败时触发，受探测冷却限制。复核只在同一身份上顺序单发
-// 至多两条关键通道（含试用期同身份复探），不齐射、不换身份。
+// 完整链通道（含试用期同身份复探），不齐射、不换身份。
 func (c *Client) confirmLocalOrFlipAsync() {
 	c.launchLocalProbe(probeEpisodeID, true)
 }
@@ -400,7 +403,7 @@ func (c *Client) noteResolveSuccess(mode int32, episodeID string) {
 }
 
 // probeLocalAsync 远程生效期间后台复探本地是否恢复：同一统一
-// 身份上顺序单发至多两条关键通道，任一恢复即切回本地。只探
+// 身份上顺序单发完整链通道，任一恢复即切回本地。只探
 // 不取，结果不用于本次播放；单飞运行并受探测冷却限制；失败
 // 不影响正在使用的身份，更不会换身份。
 func (c *Client) probeLocalAsync(episodeID string) {

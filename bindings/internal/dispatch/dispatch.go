@@ -310,8 +310,15 @@ var methods = map[string]method{
 		}
 		return c.CategoryLanding(ctx, id, o)
 	},
-	"resolvePlayback": oneString(func(ctx context.Context, c *sdk.Client, id string) (any, error) {
-		pb, err := c.ResolvePlayback(ctx, id, sdk.PlaybackOptions{})
+	// 第二参可选 PlaybackOptions（{"for_download":true} 为下载取址，
+	// 一致形状通道优先）；缺省与旧调用完全一致。
+	"resolvePlayback": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
+		var id string
+		var opts sdk.PlaybackOptions
+		if err := args2(a, &id, &opts); err != nil {
+			return nil, err
+		}
+		pb, err := c.ResolvePlayback(ctx, id, opts)
 		if errors.Is(err, sdk.ErrDRMProtected) && pb != nil {
 			key, kerr := sdk.ContentKey(pb)
 			if kerr != nil {
@@ -323,7 +330,7 @@ var methods = map[string]method{
 			return nil, err
 		}
 		return playbackResult{Playback: pb}, nil
-	}),
+	},
 	"setSigningMode": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
 		var mode string
 		if err := arg(a, 0, &mode); err != nil {
@@ -366,10 +373,11 @@ var methods = map[string]method{
 	},
 	"resolvePlaybackBatch": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
 		var ids []string
-		if err := arg(a, 0, &ids); err != nil {
+		var opts sdk.PlaybackOptions
+		if err := args2(a, &ids, &opts); err != nil {
 			return nil, err
 		}
-		pbs, errs := c.ResolvePlaybackBatch(ctx, ids)
+		pbs, errs := c.ResolvePlaybackBatchWithOptions(ctx, ids, opts)
 		out := batchPlaybackResult{Results: make(map[string]playbackResult, len(pbs))}
 		for id, pb := range pbs {
 			out.Results[id] = toPlaybackResult(pb)

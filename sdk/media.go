@@ -36,7 +36,15 @@ var readingRequestTicket = func() string {
 
 // PlaybackOptions 预留给码流规格或接口的选择。
 // 第二阶段按服务端下发的原样解析模型，由调用方挑选流。
-type PlaybackOptions struct{}
+type PlaybackOptions struct {
+	// ForDownload 表示这次取址是为下载传输拿链接：取址链把与注册
+	// 形状一致的 player 通道提到链首。统一身份是目录形状注册的，
+	// videomodelv5 等 overlay 通道对它长期空返（每集白烧数秒才轮到
+	// player），且 overlay 通道发放的链接在 CDN 侧配额更紧、易撞
+	// 突发限速；player 通道按目录画像原样呈现，发放快、链接等级
+	// 与身份一致。播放取址不设此项，链序不变。
+	ForDownload bool `json:"for_download,omitempty"`
+}
 
 // ResolvePlayback 加载一集的播放模型：各清晰度的地址、编码和码率。
 //
@@ -64,11 +72,11 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, opts Pla
 	return playback, err
 }
 
-func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, _ PlaybackOptions) (*model.Playback, error) {
+func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts PlaybackOptions) (*model.Playback, error) {
 	// 锚点不是本地（用户选了远程）：按生效方式直跑全链，无策略层。
 	if c.signingMode() != SigningModeLocal {
 		mode := c.effectiveSigningMode()
-		playback, err := c.resolvePlaybackChain(ctx, episodeID, mode)
+		playback, err := c.resolvePlaybackChain(ctx, episodeID, mode, opts)
 		if playback != nil {
 			c.noteResolveSuccess(mode, episodeID)
 		}
@@ -78,13 +86,13 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, _ Pl
 	// unidbg（生效方式已由 recordLocalVerdict 同步为 unidbg，传输层
 	// 据此重签）。unidbg 也失败时判定可能已失真，限时补试本地一遍。
 	if verdict, fresh := c.localVerdictFresh(); fresh && verdict == localVerdictDown {
-		playback, err := c.resolvePlaybackChain(ctx, episodeID, SigningModeUnidbg)
+		playback, err := c.resolvePlaybackChain(ctx, episodeID, SigningModeUnidbg, opts)
 		if playback != nil {
 			c.noteResolveSuccess(SigningModeUnidbg, episodeID)
 			return playback, err
 		}
 		boxCtx, cancel := context.WithTimeout(ctx, localPlayAttemptTimeout)
-		playback, err = c.resolvePlaybackChain(boxCtx, episodeID, SigningModeLocal)
+		playback, err = c.resolvePlaybackChain(boxCtx, episodeID, SigningModeLocal, opts)
 		cancel()
 		if playback != nil {
 			c.noteResolveSuccess(SigningModeLocal, episodeID)
@@ -100,7 +108,7 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, _ Pl
 	if !fresh || verdict != localVerdictAlive {
 		playCtx, cancel = context.WithTimeout(ctx, localPlayAttemptTimeout)
 	}
-	playback, err := c.resolvePlaybackChain(playCtx, episodeID, SigningModeLocal)
+	playback, err := c.resolvePlaybackChain(playCtx, episodeID, SigningModeLocal, opts)
 	if cancel != nil {
 		cancel()
 	}
@@ -114,7 +122,7 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, _ Pl
 	// 出现失败界面）；远程成功后的本地恢复探测见 noteResolveSuccess。
 	c.recordLocalProvisionalDown()
 	c.confirmLocalOrFlipAsync()
-	playback, err = c.resolvePlaybackChain(ctx, episodeID, SigningModeUnidbg)
+	playback, err = c.resolvePlaybackChain(ctx, episodeID, SigningModeUnidbg, opts)
 	if playback != nil {
 		c.noteResolveSuccess(SigningModeUnidbg, episodeID)
 		return playback, err
@@ -128,7 +136,7 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, _ Pl
 // 远程签名取址、本地全链兜底；本地方式只跑本地全链。整条链
 // 共用同一台持久化统一身份：通道全空只换路由/记健康，绝不
 // 丢弃身份、绝不重新注册；是否重置由用户决定。
-func (c *Client) resolvePlaybackChain(ctx context.Context, episodeID string, mode int32) (*model.Playback, error) {
+func (c *Client) resolvePlaybackChain(ctx context.Context, episodeID string, mode int32, opts PlaybackOptions) (*model.Playback, error) {
 	if !validID(episodeID) {
 		return nil, fmt.Errorf("invalid episode ID")
 	}
@@ -148,20 +156,12 @@ func (c *Client) resolvePlaybackChain(ctx context.Context, episodeID string, mod
 	// 本轮计划按通道健康定（见 channel_health.go）：首选通道在它
 	// 所在的结构段内置前，down 中的通道跳过其常规位置；全部通道
 	// 都 down 时不跳过、按经典顺序整链重探。计划是链首快照。
+	// 第一轮按计划走；整轮无模型时，再按同一顺序补试本轮被健康
+	// 计划跳过的通道（同身份、顺序单发、任一发放即停）——down
+	// 只是 45 秒前的空发放记录，相位可能已翻转，被跳过的通道
+	// 可能是此刻唯一发放的。补试只发生在整轮已失败时，成功路径
+	// 零额外请求。
 	plan := c.channels.plan(c.clock())
-	attempted := map[string]bool{}
-	var lastErr error
-	try := func(name string, attempt func() (*model.Playback, error)) (*model.Playback, error) {
-		if !plan.attempt(name) {
-			return nil, nil
-		}
-		attempted[name] = true
-		playback, err := c.attemptPlaybackChannel(ctx, name, attempt)
-		if playback == nil && err != nil {
-			lastErr = err
-		}
-		return playback, err
-	}
 	// 2026-11-20 实测：平台逐通道开关播放发放——v5 全天空返的
 	// 时段里 tab 多集仍在发放（满院亲戚/少夫人3/冒名入仕等均经
 	// 此通道拿到 5 档模型）。故 tab 多集紧随 v5，不再排在已退役
@@ -174,67 +174,88 @@ func (c *Client) resolvePlaybackChain(ctx context.Context, episodeID string, mod
 	if plan.preferred == channelTabMulti {
 		head[0], head[1], head[2] = head[2], head[0], head[1]
 	}
-	if plan.attempt(channelVideoModelV5) || plan.attempt(channelPlayerV1) || plan.attempt(channelTabMulti) {
-		if pb, err := c.playbackIdentity(ctx); err == nil {
-			for _, ch := range head {
-				ch := ch
-				if playback, err := try(ch.name, func() (*model.Playback, error) {
-					return ch.fn(ctx, pb, episodeID)
-				}); playback != nil {
-					return playback, err
-				}
-			}
-		}
+	multi := []identityChannel{
+		{channelMultiV2, c.resolvePlaybackViaMultiPlayerV2},
+		{channelMulti, c.resolvePlaybackViaMultiPlayer},
 	}
-	if playback, err := try(channelPlayer, func() (*model.Playback, error) {
+	if plan.preferred == channelMulti {
+		multi[0], multi[1] = multi[1], multi[0]
+	}
+	// 统一身份只取一次；取不到时身份通道整段跳过，player/tab
+	// 自行取身份的通道照常尝试（与旧链行为一致）。
+	pb, pbErr := c.playbackIdentity(ctx)
+	type chainAttempt struct {
+		name string
+		fn   func() (*model.Playback, error)
+	}
+	var chain []chainAttempt
+	for _, ch := range head {
+		ch := ch
+		chain = append(chain, chainAttempt{ch.name, func() (*model.Playback, error) {
+			if pbErr != nil {
+				return nil, nil
+			}
+			return ch.fn(ctx, pb, episodeID)
+		}})
+	}
+	chain = append(chain, chainAttempt{channelPlayer, func() (*model.Playback, error) {
 		return c.resolvePlaybackViaPlayer(ctx, episodeID)
-	}); playback != nil {
-		return playback, err
-	}
-	if pb, err := c.playbackIdentity(ctx); err == nil {
-		multi := []identityChannel{
-			{channelMultiV2, c.resolvePlaybackViaMultiPlayerV2},
-			{channelMulti, c.resolvePlaybackViaMultiPlayer},
-		}
-		if plan.preferred == channelMulti {
-			multi[0], multi[1] = multi[1], multi[0]
-		}
-		for _, ch := range multi {
-			ch := ch
-			if playback, err := try(ch.name, func() (*model.Playback, error) {
-				return ch.fn(ctx, pb, episodeID)
-			}); playback != nil {
-				return playback, err
+	}})
+	for _, ch := range multi {
+		ch := ch
+		chain = append(chain, chainAttempt{ch.name, func() (*model.Playback, error) {
+			if pbErr != nil {
+				return nil, nil
 			}
-		}
-		// multi 通道全空（或被健康计划跳过）后不换身份：若 tab
-		// 多集本轮因健康计划被跳过，用同一身份补试一次（换路由）；
-		// 已试过则不重复发请求。
-		if !attempted[channelTabMulti] {
-			attempted[channelTabMulti] = true
-			if playback, err := c.attemptPlaybackChannel(ctx, channelTabMulti, func() (*model.Playback, error) {
-				return c.resolvePlaybackViaTabMulti(ctx, pb, episodeID)
-			}); playback != nil {
-				return playback, err
-			} else if err != nil {
-				lastErr = err
-			}
-		}
+			return ch.fn(ctx, pb, episodeID)
+		}})
 	}
-	if playback, err := try(channelTab, func() (*model.Playback, error) {
+	chain = append(chain, chainAttempt{channelTab, func() (*model.Playback, error) {
 		return c.resolvePlaybackViaTab(ctx, episodeID)
-	}); playback != nil {
+	}})
+	// 下载取址：与注册形状一致的 player 通道提至链首（见
+	// PlaybackOptions.ForDownload）。健康计划照常生效——player 在
+	// down 窗口内时本轮跳过、整轮无模型时补试，不为下载硬打已知
+	// 空发放的通道；其余通道相对顺序不变，发放相位翻转时仍有兜底。
+	if opts.ForDownload {
+		for i, a := range chain {
+			if a.name == channelPlayer && i > 0 {
+				chain = append([]chainAttempt{a}, append(chain[:i:i], chain[i+1:]...)...)
+				break
+			}
+		}
+	}
+	attempted := map[string]bool{}
+	var lastErr error
+	attempt := func(a chainAttempt) (*model.Playback, error) {
+		attempted[a.name] = true
+		playback, err := c.attemptPlaybackChannel(ctx, a.name, a.fn)
+		if playback == nil && err != nil {
+			lastErr = err
+		}
 		return playback, err
+	}
+	for _, a := range chain {
+		if !plan.attempt(a.name) {
+			continue
+		}
+		if playback, err := attempt(a); playback != nil {
+			return playback, err
+		}
+	}
+	// 补试被健康计划跳过的通道；上下文已结束时不再发请求。
+	if ctx.Err() == nil {
+		for _, a := range chain {
+			if attempted[a.name] {
+				continue
+			}
+			if playback, err := attempt(a); playback != nil {
+				return playback, err
+			}
+		}
 	}
 	if remoteErr != nil {
 		return nil, remoteErr
-	}
-	// player 本轮被健康计划跳过时用同一身份补试一次收尾；已试
-	// 过则直接返回整轮最后一个错误，不重复发请求、不换身份。
-	if !attempted[channelPlayer] {
-		return c.attemptPlaybackChannel(ctx, channelPlayer, func() (*model.Playback, error) {
-			return c.resolvePlaybackViaPlayer(ctx, episodeID)
-		})
 	}
 	if lastErr != nil {
 		return nil, lastErr

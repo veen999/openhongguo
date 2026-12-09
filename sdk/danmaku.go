@@ -109,12 +109,14 @@ func (c *Client) ListDanmaku(ctx context.Context, seriesID, episodeID string, op
 }
 
 // episodeDuration 返回一集的时长（毫秒），多留一秒，免得漏掉片尾的弹幕。
+// 详情走 seriesDetailOrMulti：video_detail 被 110001 拒绝的身份
+// 同身份换 multi 路由拿选集时长，弹幕不因详情端点被拒整页失败。
 // 详情没给时长时，返回 protocol.DanmakuFallbackDuration。
 func (c *Client) episodeDuration(ctx context.Context, seriesID, episodeID string) (int64, error) {
 	if d, ok := c.durations.get(episodeID); ok {
 		return d, nil
 	}
-	_, episodes, err := c.seriesDetail(ctx, seriesID)
+	_, episodes, err := c.seriesDetailOrMulti(ctx, seriesID)
 	if err != nil {
 		return 0, err
 	}

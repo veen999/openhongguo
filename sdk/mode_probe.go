@@ -60,7 +60,7 @@ func (c *Client) ProbeSigningMode(ctx context.Context, mode string) SigningModeP
 		pb, err = c.resolvePlaybackViaRemoteMode(withResignBypass(ctx), probeEpisodeID, SigningModeFrida)
 	case SigningModeUnidbg:
 		old := c.effSignMode.Swap(SigningModeUnidbg)
-		pb, err = c.resolvePlaybackChain(ctx, probeEpisodeID, SigningModeUnidbg)
+		pb, err = c.resolvePlaybackChain(ctx, probeEpisodeID, SigningModeUnidbg, PlaybackOptions{})
 		c.effSignMode.Store(old)
 	default:
 		bypassCtx := withResignBypass(ctx)

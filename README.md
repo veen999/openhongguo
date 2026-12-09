@@ -187,6 +187,8 @@ case err != nil:
 | `ErrAuthenticationRequired` | `AUTHENTICATION_REQUIRED` | 内容需要登录才能访问，匿名客户端无法继续 | 否 |
 | `ErrNotProtected` | `NOT_PROTECTED` | 为未加密的播放模型请求了内容密钥 | 否 |
 | `ErrDRMProtected` | `DRM_PROTECTED` | 分集是加密的，需要内容密钥才能解密 | 否 |
+| `ErrManualResetRecommended` | `MANUAL_RESET_RECOMMENDED` |  | 否 |
+| `ErrRegistrationBackoff` | `REGISTRATION_BACKOFF` |  | 否 |
 | `ErrAnonymousLimited` | `ANONYMOUS_LIMITED` | 服务端给匿名设备返回了空结果 | 否 |
 | `ErrRateLimited` | `RATE_LIMITED` | 请求太频繁，被服务端限流 | 是 |
 | `ErrTransport` | `TRANSPORT` | 网络请求失败 | 是 |
@@ -195,7 +197,7 @@ case err != nil:
 | `ErrContentLocked` | `CONTENT_LOCKED` | 章节正文对当前身份未解锁：内容键未注册成功，或该章节属于付费/VIP 内容，匿名身份读不到 | 否 |
 | `ErrParamInvalid` | `PARAM_INVALID` | 服务端认为请求参数无效 | 否 |
 | `ErrChallengeRequired` | `CHALLENGE_REQUIRED` | 服务端要求验证码或其他验证，匿名客户端无法继续 | 否 |
-| `ErrDeviceRejected` | `DEVICE_REJECTED` | 匿名设备被拒绝，需要重置设备后重新注册 | 否 |
+| `ErrDeviceRejected` | `DEVICE_REJECTED` | 匿名设备被服务端确定拒绝 | 否 |
 | `ErrEndOfList` | `END_OF_LIST` | 列表已经没有更多内容 | 否 |
 | `ErrAlbumUnavailable` | `ALBUM_UNAVAILABLE` | 匿名读取不到这个合集，或者这部短剧没有其他季 | 否 |
 <!-- /gen:errors-go -->
@@ -372,7 +374,7 @@ type Transport interface {
 
 | Go | 其他语言 | 作用 |
 |---|---|---|
-| `ResolvePlayback` | `resolvePlayback(episodeId)` | 加载一集的播放模型：各清晰度的地址、编码和码率 |
+| `ResolvePlayback` | `resolvePlayback(episodeId, options)` | 加载一集的播放模型：各清晰度的地址、编码和码率 |
 | `ResolvePlaybackBatch` | `resolvePlaybackBatch(ids)` | 批量解析多集的播放模型 |
 | `SetSigningMode` | `setSigningMode(mode)` | 切换播放取址的计算方式："local"（默认）/ "unidbg" / "frida"；未知取值按本地计算处理 |
 | `SetSigningModeAuto` | `setSigningModeAuto(mode)` | 是设置同步专用入口：App 把策略层自动切换的结果回写为持久化设置后，用本方法把实际生效方式镜像回 SDK（如重启后恢复） |
@@ -380,8 +382,9 @@ type Transport interface {
 | `EffectiveSigningMode` | `effectiveSigningMode()` | 返回算法策略层当前实际生效的计算方式（"local" / "unidbg" / "frida"） |
 | `DebugChannels` | `debugChannels(episodeId)` | runs each playback issuance channel exactly once for diagnostics and reports per-channel outcome. |
 | `ContentKey` | 并入 `resolvePlayback` 的结果 | 从播放模型算出加密分集的内容密钥 |
-| `ResetDevice` | `resetDevice()` | 丢弃当前匿名设备，并注册一台新设备 |
-| `ProbePlaybackChannels` | `probePlaybackChannels()` | 并发探测全部本地取址通道（应用启动时调用）：每条通道用探针集各试一次，结果落进通道健康表——发放的通道记成功并成为首选，空发放的进 45 秒冷却 |
+| `ResetDevice` | `resetDevice()` | 是唯一的主动换身份入口，只能由用户明确触发：丢弃当前匿名身份并注册一台新的目录形状身份 |
+| `IdentityHealth` | `identityHealth()` | 返回持久化的身份健康状态；尚无身份时返回零值 |
+| `ProbePlaybackChannels` | `probePlaybackChannels()` | 顺序探测关键本地通道 |
 | `ProbeSigningMode` | `probeSigningMode(mode)` | 快速检测一种计算方式「现在能不能取到流」：弹层检测只做快速实测，不做深度确认——深度确认（多通道复核、试用期复探）是后台判定缓存的活，不该让用户盯着弹层等（2026-11-25 链路级口径下本地检测跑满 128 秒且确认按钮被检测锁死，用户实测痛斥后改为快速口径） |
 | `FetchConfigSnapshot` | `configSnapshot()` | 拉取上游 AB 配置并更新客户端内的生效快照（dr_scene 随即作用于后续取址） |
 <!-- /gen:methods-go -->

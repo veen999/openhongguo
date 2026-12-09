@@ -88,6 +88,28 @@ func (c *Client) ResetDevice(ctx context.Context) error {
 	c.localFailCount.Store(0)
 	c.identityFailureStreak.Store(0)
 	c.identityLoadedKey = ""
+	// video_detail 的 110001 冷却绑定旧身份：新身份不应继承
+	// 30 分钟强制 multi，先给它一次 video_detail 的机会。
+	c.videoDetailDownUntilMs.Store(0)
+	// 排队中的本地探测测的是旧身份，结论不能记到新身份上。
+	c.localProbeAgain.Store(false)
+	c.localProbeAgainConfirm.Store(false)
+	c.localProbeAgainEpisode.Store("")
+	// 防抖中的运行状态保存同样作废，避免旧状态在重置后落盘。
+	c.statePersistMu.Lock()
+	if c.statePersistTimer != nil {
+		c.statePersistTimer.Stop()
+		c.statePersistTimer = nil
+	}
+	c.statePersistMu.Unlock()
+	// 内容键与旧设备 id 绑定、AB 配置快照按旧身份下发，一并清掉；
+	// 分集时长/content_type、音色表是内容事实，与身份无关，保留。
+	c.contentKeyMu.Lock()
+	c.contentKeys = nil
+	c.contentKeyMu.Unlock()
+	c.configMu.Lock()
+	c.configSnap = nil
+	c.configMu.Unlock()
 	c.guessMu.Lock()
 	c.guessSession = nil
 	c.guessMu.Unlock()

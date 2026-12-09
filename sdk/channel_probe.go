@@ -39,6 +39,30 @@ func (c *Client) probeChannelOrder() []string {
 	return order
 }
 
+// fullProbeChannelOrder 给出后台复核/恢复探测的完整顺序：头部
+// 三条关键通道之后，顺序补探尾部通道 player → multiV2 → multi
+// → tab（与真实取址链同集同序），任一发放即停。只用于后台
+// confirm/recovery（localChannelsAlive）：头部全灭不等于本地
+// 不可用，平台逐通道开关发放，尾部可能是唯一活通道；快速检测
+// （ProbeSigningMode/ProbePlaybackChannels）仍只探头部，不让
+// 用户盯着弹层等完整链。绝不并发齐射。
+func (c *Client) fullProbeChannelOrder() []string {
+	order := c.probeChannelOrder()
+	for _, name := range []string{channelPlayer, channelMultiV2, channelMulti, channelTab} {
+		found := false
+		for _, existing := range order {
+			if existing == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			order = append(order, name)
+		}
+	}
+	return order
+}
+
 // probeOneChannel 在统一身份上顺序单发一条关键通道。
 func (c *Client) probeOneChannel(ctx context.Context, p *DeviceProfile, name, episodeID string) bool {
 	pb, _ := c.probeOneChannelPlayback(ctx, p, name, episodeID)
@@ -61,6 +85,10 @@ func (c *Client) probeOneChannelPlayback(ctx context.Context, p *DeviceProfile, 
 		pb, err = c.resolvePlaybackViaMultiPlayer(ctx, p, episodeID)
 	case channelV5:
 		pb, err = c.resolvePlaybackViaMobileV5(ctx, p, episodeID)
+	case channelPlayer:
+		pb, err = c.resolvePlaybackViaPlayer(ctx, episodeID)
+	case channelTab:
+		pb, err = c.resolvePlaybackViaTab(ctx, episodeID)
 	default:
 		return nil, nil
 	}

@@ -236,6 +236,7 @@ export interface Episode {
   series_id: string;
   number: number;
   title?: string;
+  duration_ms?: number;
   /**
    * 服务端禁止播放该分集时，Playable 为 false（video_list[].disable_play）。
    */
@@ -920,9 +921,13 @@ export interface RelatedWork {
   vertical: boolean;
   upcoming: boolean;
   /**
-   * SeasonCount 是同 IP 该部剧的真实季数：系列剧行
-   * （Seasons，与详情页选季同一份数据）给出的季数，不是本次
-   * plan 返回里数出来的条数——plan 每次只抽一部分季回来。
+   * SeasonCount 是同 IP 该部剧相关行显示的季数：已上线季的
+   * 行数，取系列剧行（Seasons，与详情页选季同一份数据）逐行
+   * 判已上线后得出，待上线/预约季不计（用户 2026-12-08 定）；
+   * 季表缺号也按实际行数算（如聚宝仙盆无 S7 行、已上线
+   * 15 行，显示 15）。不是本次 plan 返回里数出来的条数——
+   * plan 每次只抽一部分季回来。全未上线时为 0，调用方据此
+   * 不显示季数。
    */
   season_count?: number;
 }
@@ -1219,10 +1224,13 @@ export interface Stream {
   bitrate?: number;
   size?: number;
   /**
-   * BackupURL 是同一文件的第二个 CDN 地址。
+   * BackupURL 是同一文件的第二个 CDN 地址（BackupURLs 的首个，
+   * 为旧调用方保留）；BackupURLs 是全部备用 CDN 地址（不含 URL
+   * 本身、已去重），下载传输在主地址限速/失败时逐个轮换。
    */
   url?: string;
   backup_url?: string;
+  backup_urls?: string[];
   /**
    * HLS 标记 m3u8 播放列表；Dash 标记分段（DASH）的表示形式。
    */

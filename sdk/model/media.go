@@ -53,9 +53,12 @@ type Stream struct {
 	// Bitrate 的单位是 bit/s；Size 是文件大小，单位是字节。
 	Bitrate int64 `json:"bitrate,omitempty"`
 	Size    int64 `json:"size,omitempty"`
-	// BackupURL 是同一文件的第二个 CDN 地址。
-	URL       string `json:"url,omitempty"`
-	BackupURL string `json:"backup_url,omitempty"`
+	// BackupURL 是同一文件的第二个 CDN 地址（BackupURLs 的首个，
+	// 为旧调用方保留）；BackupURLs 是全部备用 CDN 地址（不含 URL
+	// 本身、已去重），下载传输在主地址限速/失败时逐个轮换。
+	URL        string   `json:"url,omitempty"`
+	BackupURL  string   `json:"backup_url,omitempty"`
+	BackupURLs []string `json:"backup_urls,omitempty"`
 	// HLS 标记 m3u8 播放列表；Dash 标记分段（DASH）的表示形式。
 	HLS       bool `json:"hls,omitempty"`
 	Dash      bool `json:"dash,omitempty"`

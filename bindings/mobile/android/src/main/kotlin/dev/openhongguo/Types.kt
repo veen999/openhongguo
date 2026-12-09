@@ -2307,9 +2307,14 @@ data class Stream(
     /** Bitrate 的单位是 bit/s；Size 是文件大小，单位是字节。 */
     val bitrate: Long = 0L,
     val size: Long = 0L,
-    /** BackupURL 是同一文件的第二个 CDN 地址。 */
+    /**
+     * BackupURL 是同一文件的第二个 CDN 地址（BackupURLs 的首个，
+     * 为旧调用方保留）；BackupURLs 是全部备用 CDN 地址（不含 URL
+     * 本身、已去重），下载传输在主地址限速/失败时逐个轮换。
+     */
     val url: String = "",
     val backupUrl: String = "",
+    val backupUrls: List<String> = emptyList(),
     /** HLS 标记 m3u8 播放列表；Dash 标记分段（DASH）的表示形式。 */
     val hls: Boolean = false,
     val dash: Boolean = false,
@@ -2328,6 +2333,7 @@ data class Stream(
         put("size", size)
         put("url", url)
         put("backup_url", backupUrl)
+        put("backup_urls", JSONArray(backupUrls))
         put("hls", hls)
         put("dash", dash)
         put("protected", protected)
@@ -2346,6 +2352,7 @@ data class Stream(
             size = o.opt("size").asLong(),
             url = o.opt("url").asString(),
             backupUrl = o.opt("backup_url").asString(),
+            backupUrls = o.opt("backup_urls").asList { it.asString() },
             hls = o.opt("hls").asBoolean(),
             dash = o.opt("dash").asBoolean(),
             protected = o.opt("protected").asBoolean(),

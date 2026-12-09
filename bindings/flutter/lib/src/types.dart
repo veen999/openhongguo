@@ -2658,9 +2658,12 @@ class VideoStream {
   /// Bitrate 的单位是 bit/s；Size 是文件大小，单位是字节。
   final int bitrate;
   final int size;
-  /// BackupURL 是同一文件的第二个 CDN 地址。
+  /// BackupURL 是同一文件的第二个 CDN 地址（BackupURLs 的首个，
+  /// 为旧调用方保留）；BackupURLs 是全部备用 CDN 地址（不含 URL
+  /// 本身、已去重），下载传输在主地址限速/失败时逐个轮换。
   final String url;
   final String backupUrl;
+  final List<String> backupUrls;
   /// HLS 标记 m3u8 播放列表；Dash 标记分段（DASH）的表示形式。
   final bool hls;
   final bool dash;
@@ -2678,6 +2681,7 @@ class VideoStream {
     this.size = 0,
     this.url = '',
     this.backupUrl = '',
+    this.backupUrls = const [],
     this.hls = false,
     this.dash = false,
     this.protected = false,
@@ -2695,6 +2699,7 @@ class VideoStream {
         size: _asInt(j['size']),
         url: _asString(j['url']),
         backupUrl: _asString(j['backup_url']),
+        backupUrls: _asList(j['backup_urls'], (e) => _asString(e)),
         hls: _asBool(j['hls']),
         dash: _asBool(j['dash']),
         protected: _asBool(j['protected']),
@@ -2712,6 +2717,7 @@ class VideoStream {
         'size': size,
         'url': url,
         'backup_url': backupUrl,
+        'backup_urls': backupUrls,
         'hls': hls,
         'dash': dash,
         'protected': protected,

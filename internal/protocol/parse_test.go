@@ -318,6 +318,35 @@ func TestParsePlaybackReadsClearStreams(t *testing.T) {
 	}
 }
 
+// TestParsePlaybackCollectsAllBackupURLs 全部备用地址都保留
+// （去重、不含主地址），BackupURL 为首个备用（旧调用方兼容）。
+func TestParsePlaybackCollectsAllBackupURLs(t *testing.T) {
+	raw := []byte(`{"code":"0","data":{"video_model":{"status":10,"video_id":"v-bak","video_list":{"1080p":{"main_url":"https://cdn-a.invalid/v.mp4","backup_url":"https://cdn-b.invalid/v.mp4","backup_url_1":"https://cdn-c.invalid/v.mp4","backup_url_2":"https://cdn-b.invalid/v.mp4","video_meta":{"definition":"1080p","vheight":1920}}}}}}`)
+	playback, err := ParsePlayback(raw, "7100000000000201")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(playback.Streams) != 1 {
+		t.Fatalf("streams = %+v", playback.Streams)
+	}
+	st := playback.Streams[0]
+	if st.URL != "https://cdn-a.invalid/v.mp4" {
+		t.Fatalf("url = %s", st.URL)
+	}
+	want := []string{"https://cdn-b.invalid/v.mp4", "https://cdn-c.invalid/v.mp4"}
+	if len(st.BackupURLs) != len(want) {
+		t.Fatalf("backup_urls = %v, want %v", st.BackupURLs, want)
+	}
+	for i := range want {
+		if st.BackupURLs[i] != want[i] {
+			t.Fatalf("backup_urls = %v, want %v", st.BackupURLs, want)
+		}
+	}
+	if st.BackupURL != want[0] {
+		t.Fatalf("backup_url = %s, want first backup %s", st.BackupURL, want[0])
+	}
+}
+
 func TestParsePlaybackAcceptsObjectModelAndKeyedList(t *testing.T) {
 	raw := []byte(`{"code":"0","data":{"video_model":{"status":10,"video_id":"v-object","video_list":{"540p":{"main_url":"https://media.invalid/540.mp4","video_meta":{"definition":"540p","vheight":960}}}}}}`)
 	playback, err := ParsePlayback(raw, "7100000000000201")

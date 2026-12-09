@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/beilunyang/openhongguo/internal/protocol"
 	"github.com/beilunyang/openhongguo/sdk/model"
 )
 
@@ -176,12 +177,43 @@ func TestNoteChannelOutcomeClassification(t *testing.T) {
 	}
 
 	// 空发放记 down：ErrAnonymousLimited（200 空响应体的映射）与
-	// 一般解析错误都算。
-	for _, err := range []error{ErrAnonymousLimited, errors.New("no entry for episode")} {
+	// 各通道无模型解析形态（200 有响应体但没给这集的模型）。
+	for _, err := range []error{
+		ErrAnonymousLimited,
+		fmt.Errorf("mobile v5 playback response has no entry for episode %s", "7100000000000201"),
+		fmt.Errorf("mobile v5 playback response has no model for episode %s", "7100000000000201"),
+		fmt.Errorf("multi playback response has no model for episode %s", "7100000000000201"),
+		errors.New("playback model missing for requested episode"),
+		errors.New("playback model missing"),
+		errors.New("playback model unavailable"),
+	} {
 		c := healthTestClient()
 		c.noteChannelOutcome(ctx, channelPlayerV1, nil, err)
 		if !c.channels.isDown(channelPlayerV1, healthT0) {
-			t.Fatalf("err %v should mark v5 down", err)
+			t.Fatalf("err %v should mark playerv1 down (empty issuance)", err)
+		}
+	}
+
+	// 非空发放不标 down：传输/HTTP/业务码（内容下架、限流）/
+	// 签名/解析类失败都不证明通道不发放，不能毒化通道。
+	for _, err := range []error{
+		fmt.Errorf("%w: https://example.invalid", ErrTransport),
+		&APIError{HTTPStatus: 500},
+		&APIError{HTTPStatus: 404},
+		&CodeError{Code: 101104, Kind: protocol.KindContentGone},
+		&CodeError{Code: 100, Kind: protocol.KindRateLimited},
+		ErrRateLimited,
+		ErrContentUnavailable,
+		ErrSignatureRejected,
+		ErrAuthenticationRequired,
+		errors.New("invalid character 'x' looking for beginning of value"),
+		errors.New("playback code 101000"),
+		nil,
+	} {
+		c := healthTestClient()
+		c.noteChannelOutcome(ctx, channelPlayerV1, nil, err)
+		if c.channels.isDown(channelPlayerV1, healthT0) {
+			t.Fatalf("err %v must not mark playerv1 down (not empty issuance)", err)
 		}
 	}
 

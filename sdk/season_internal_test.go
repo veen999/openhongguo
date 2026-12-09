@@ -88,3 +88,54 @@ func TestDedupeRelatedByTitleReleasedRowCount(t *testing.T) {
 		t.Fatalf("dedupeRelatedByTitle(upcoming) = %+v want seasonCount=0", upcoming)
 	}
 }
+
+func TestEnsureCurrentSeasonRowDegradedAnchor(t *testing.T) {
+	// 2026-12-10 探针形状：Seasons(锚=S5) 只回 S4 一行，当前季
+	// S5（新 ID、1000 集）不在表里——按详情合成当前行。
+	seasons := []model.Season{
+		{SeriesID: "s4", Title: "序列：吃神者3d版第4季", Index: 4, EpisodeCount: 200},
+	}
+	series := &model.Series{SeasonIndex: 5}
+	series.ID = "s5new"
+	series.Title = "序列：吃神者年番第5季"
+	series.EpisodeCount = 1000
+	out := ensureCurrentSeasonRow(seasons, series)
+	if len(out) != 2 {
+		t.Fatalf("len = %d want 2: %+v", len(out), out)
+	}
+	var cur *model.Season
+	for i := range out {
+		if out[i].SeriesID == "s5new" {
+			cur = &out[i]
+		}
+	}
+	if cur == nil || cur.Index != 5 || cur.EpisodeCount != 1000 || cur.OnlineText != "" {
+		t.Fatalf("synthesized current row = %+v want idx5 ep1000 no online text", cur)
+	}
+}
+
+func TestEnsureCurrentSeasonRowFillsZeroEpisodeRow(t *testing.T) {
+	// 当前行在表里但集数为 0 且带预告文案，详情已上线：回填集数清文案。
+	seasons := []model.Season{
+		{SeriesID: "s5", Title: "甲第5季", Index: 0, EpisodeCount: 0,
+			OnlineText: "预计12月10日上线", ReserveText: "1万人预约"},
+	}
+	series := &model.Series{SeasonIndex: 5}
+	series.ID = "s5"
+	series.Title = "甲第5季"
+	series.EpisodeCount = 120
+	out := ensureCurrentSeasonRow(seasons, series)
+	if len(out) != 1 || out[0].Index != 5 || out[0].EpisodeCount != 120 ||
+		out[0].OnlineText != "" || out[0].ReserveText != "" {
+		t.Fatalf("filled row = %+v want idx5 ep120 texts cleared", out)
+	}
+	// 未上线（详情 0 集）不合成、不回填：预告行原样保留。
+	upcoming := &model.Series{SeasonIndex: 6}
+	upcoming.ID = "s6shell"
+	upcoming.Title = "甲第6季"
+	upcoming.EpisodeCount = 0
+	out = ensureCurrentSeasonRow(out, upcoming)
+	if len(out) != 1 {
+		t.Fatalf("upcoming must not synthesize: %+v", out)
+	}
+}

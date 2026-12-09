@@ -416,7 +416,22 @@ type guessSession struct {
 	gen         uint64
 	identityKey string
 	seen        map[string]bool
+	seenPosts   map[string]bool
+	// stuck 是连续「续拉失败或 offset 不前进（has_more 仍真）」
+	// 的次数；达到 guessStuckThreshold 后会话判死、同身份重走
+	// plan 重建（seen/seenPosts 保留，不重复出已见内容），不再
+	// 原样重试同一 offset 到天荒地老。rebuild 表示下一次调用
+	// 必须重建（offset 不前进时本轮内容已返回，重建留到下轮；
+	// 续拉失败达阈值时同一次调用内立即重建）。
+	stuck   int
+	rebuild bool
 }
+
+// guessStuckThreshold 是会话自愈阈值：连续 2 次续拉失败或
+// offset 不前进即重建。1 次可能是瞬时抖动，原样重试一轮
+// 不丢不跳；2 次仍卡在同一 offset，服务端 session 多半已
+// 失效/过期，继续重试只会无限重复同一轮。
+const guessStuckThreshold = 2
 
 // GuessYouLike 返回详情页「猜你喜欢」区的一轮内容（官方线程，
 // 2026-12-08 静态反编译 classes19/20 后探针复核）。首轮：plan
@@ -444,7 +459,12 @@ type guessSession struct {
 // 首批返回并建会话（seen 只记 plan 短剧），续拉再重试 cell/change
 // ——否则 plan 明明成功、用户却整区空白。首轮 plan 为空且
 // cell/change 失败、或续拉 cell/change 失败，返回 nil + err 且不
-// 推进会话，App 的重试原样重发同一轮，不丢、不跳。设备类错误
+// 推进会话，App 的重试原样重发同一轮，不丢、不跳。例外是会话
+// 自愈：续拉连续失败或 offset 不前进（has_more 仍真）达
+// guessStuckThreshold 次，判定服务端 session 已失效，同身份
+// 重走 plan 重建会话（保留 seen/seenPosts 去重，帖子不重复
+// 返回）；失败达阈值时在同一次调用内立即重建并返回重建轮
+// 内容，offset 不前进时本轮先返回、下一轮重建。设备类错误
 // 不换身份、不重调：失败原样上抛，会话不推进，用户手动重置后
 // 会话因身份代际变化判为 fresh 并重走 plan。推荐位每次轮换，不缓存；作者/点赞数/评论数接口里没有，
 // 不返回。
@@ -466,124 +486,183 @@ func (c *Client) GuessYouLike(ctx context.Context, seriesID string) (*model.Gues
 		}
 		gen := c.resetter.generation()
 		identityKey := p.DeviceID + "/" + p.InstallID
-		// 会话：同剧、同身份续拉复用 cell_id + session_id +
-		// offset/has_more 线程；切剧、首次调用或用户手动重置身份后先
-		// plan 拿 506 格的混排与 cell_id 重开会话。
-		c.guessMu.Lock()
-		fresh := c.guessSession == nil || c.guessSession.seriesID != seriesID ||
-			c.guessSession.gen != gen || c.guessSession.identityKey != identityKey
-		var cellID string
-		var sessionID string
-		var offset int64
-		hasMore := true
-		if !fresh {
-			cellID = c.guessSession.cellID
-			sessionID = c.guessSession.sessionID
-			offset = c.guessSession.offset
-			hasMore = c.guessSession.hasMore
+		res, rebuildNow, err := c.guessYouLikeOnce(ctx, seriesID, p, gen, identityKey, false)
+		if err != nil && rebuildNow {
+			// 续拉连续失败达阈值：服务端 session 已失效，同一次
+			// 调用内同身份重走 plan 重建（保留 seen 去重），
+			// 不把第二次失败原样抛给 App 再等它重试同一 offset。
+			return c.guessYouLikeOnceResult(ctx, seriesID, p, gen, identityKey)
 		}
-		c.guessMu.Unlock()
-		if !fresh && !hasMore {
-			// 官方 has_more=false 即停：不换新 session、不重走
-			// plan。App 的 0 新 streak/冷却会兜住骨架。
-			return &model.GuessYouLike{}, nil
+		return res, err
+	})
+}
+
+// guessYouLikeOnceResult 是重建轮的适配：丢弃 rebuild 标记
+// （一次调用最多重建一次，重建轮再失败原样上抛，下一轮
+// 调用凭会话上的 rebuild 标记继续重建）。
+func (c *Client) guessYouLikeOnceResult(ctx context.Context, seriesID string, p *DeviceProfile, gen uint64, identityKey string) (*model.GuessYouLike, error) {
+	res, _, err := c.guessYouLikeOnce(ctx, seriesID, p, gen, identityKey, true)
+	return res, err
+}
+
+// guessYouLikeOnce 执行 GuessYouLike 的一轮（首轮 plan 或续拉）。
+// forceRebuild 表示同身份重建会话：重走 plan，但保留旧会话的
+// seen/seenPosts。第二个返回值 rebuildNow 表示本轮续拉失败已
+// 达自愈阈值，调用方应在同一次调用内以 forceRebuild 重跑一轮。
+func (c *Client) guessYouLikeOnce(ctx context.Context, seriesID string, p *DeviceProfile, gen uint64, identityKey string, forceRebuild bool) (*model.GuessYouLike, bool, error) {
+	// 会话：同剧、同身份续拉复用 cell_id + session_id +
+	// offset/has_more 线程；切剧、首次调用或用户手动重置身份后先
+	// plan 拿 506 格的混排与 cell_id 重开会话。会话判死重建
+	// （rebuild 标记或 forceRebuild）同样重走 plan，但保留旧
+	// 会话的 seen/seenPosts，已见短剧与帖子不重复返回。
+	c.guessMu.Lock()
+	oldSess := c.guessSession
+	sameSession := oldSess != nil && oldSess.seriesID == seriesID &&
+		oldSess.gen == gen && oldSess.identityKey == identityKey
+	rebuild := sameSession && (forceRebuild || oldSess.rebuild)
+	fresh := !sameSession || rebuild
+	var carrySeen, carryPosts map[string]bool
+	if rebuild {
+		carrySeen = make(map[string]bool, len(oldSess.seen))
+		for id := range oldSess.seen {
+			carrySeen[id] = true
 		}
-		var planDramas []model.GuessDrama
-		var planPosts []model.GuessPost
-		var planOrder []string
-		if fresh {
-			raw, err := c.planFromRawExtra(ctx, p, seriesID, "detail_page_more_related", guessPlanExtra)
-			if err != nil {
-				return nil, err
-			}
-			mixed, err := protocol.ParsePlanGuessMixed(raw)
-			if err != nil {
-				return nil, err
-			}
-			if mixed.CellID == "" {
-				return nil, fmt.Errorf("guess: no 506 cell in plan response")
-			}
-			cellID = mixed.CellID
-			sessionID = mixed.SessionID
-			offset = mixed.NextOffset
-			hasMore = mixed.HasMore
-			planDramas = mixed.Dramas
-			planPosts = mixed.Posts
-			planOrder = mixed.Order
+		carryPosts = make(map[string]bool, len(oldSess.seenPosts))
+		for id := range oldSess.seenPosts {
+			carryPosts[id] = true
 		}
-		var dramas []model.GuessDrama
-		var ccPage protocol.CellChangeGuessPage
-		var ccErr error
-		ccDone := false
-		if hasMore {
-			var ccRaw []byte
-			ccRaw, ccErr = c.cellChangeGuessOfficialRaw(ctx, p, cellID, offset, sessionID, seriesID, guessCellExtra, nil)
+	}
+	var cellID string
+	var sessionID string
+	var offset int64
+	hasMore := true
+	if !fresh {
+		cellID = oldSess.cellID
+		sessionID = oldSess.sessionID
+		offset = oldSess.offset
+		hasMore = oldSess.hasMore
+	}
+	c.guessMu.Unlock()
+	if !fresh && !hasMore {
+		// 官方 has_more=false 即停：不换新 session、不重走
+		// plan。App 的 0 新 streak/冷却会兜住骨架。
+		return &model.GuessYouLike{}, false, nil
+	}
+	var planDramas []model.GuessDrama
+	var planPosts []model.GuessPost
+	var planOrder []string
+	if fresh {
+		raw, err := c.planFromRawExtra(ctx, p, seriesID, "detail_page_more_related", guessPlanExtra)
+		if err != nil {
+			return nil, false, err
+		}
+		mixed, err := protocol.ParsePlanGuessMixed(raw)
+		if err != nil {
+			return nil, false, err
+		}
+		if mixed.CellID == "" {
+			return nil, false, fmt.Errorf("guess: no 506 cell in plan response")
+		}
+		cellID = mixed.CellID
+		sessionID = mixed.SessionID
+		offset = mixed.NextOffset
+		hasMore = mixed.HasMore
+		planDramas = mixed.Dramas
+		planPosts = mixed.Posts
+		planOrder = mixed.Order
+	}
+	var dramas []model.GuessDrama
+	var ccPage protocol.CellChangeGuessPage
+	var ccErr error
+	ccDone := false
+	if hasMore {
+		var ccRaw []byte
+		ccRaw, ccErr = c.cellChangeGuessOfficialRaw(ctx, p, cellID, offset, sessionID, seriesID, guessCellExtra, nil)
+		if ccErr == nil {
+			ccPage, ccErr = protocol.ParseCellChangeGuessPage(ccRaw)
 			if ccErr == nil {
-				ccPage, ccErr = protocol.ParseCellChangeGuessPage(ccRaw)
-				if ccErr == nil {
-					dramas = ccPage.Dramas
-					ccDone = true
-				}
+				dramas = ccPage.Dramas
+				ccDone = true
 			}
 		}
-		if ccErr != nil && (!fresh || (len(planDramas) == 0 && len(planPosts) == 0)) {
-			return nil, ccErr
-		}
-		// 首轮 ccErr != nil 但 plan 有内容：降级返回 plan 首批并在
-		// 下面建会话，续拉以同一身份原样重试 cell/change。
-		// .heic 兜底与帖子成员补全：首屏 507 + 本轮 507 + 帖子成员
-		// 一次批量详情取 JPEG 封面/标题/集数，失败不影响主结果。
-		batchIDs := make([]string, 0, len(planDramas)+len(dramas))
-		seenBatch := map[string]bool{}
-		addBatch := func(id string) {
-			if id != "" && !seenBatch[id] {
-				seenBatch[id] = true
-				batchIDs = append(batchIDs, id)
+	}
+	if ccErr != nil && (!fresh || (len(planDramas) == 0 && len(planPosts) == 0)) {
+		// 续拉失败计数：连续达阈值判定服务端 session 失效，
+		// 标记重建并通知调用方同一次调用内立即重建。上下文
+		// 取消/超时不计数（调用方自己放弃，不怪会话）。
+		rebuildNow := false
+		if !fresh && ctx.Err() == nil {
+			c.guessMu.Lock()
+			if c.guessSession == oldSess {
+				oldSess.stuck++
+				if oldSess.stuck >= guessStuckThreshold {
+					oldSess.rebuild = true
+					rebuildNow = true
+				}
 			}
+			c.guessMu.Unlock()
 		}
-		for _, d := range planDramas {
-			addBatch(d.SeriesID)
+		return nil, rebuildNow, ccErr
+	}
+	// 首轮 ccErr != nil 但 plan 有内容：降级返回 plan 首批并在
+	// 下面建会话，续拉以同一身份原样重试 cell/change。
+	// .heic 兜底与帖子成员补全：首屏 507 + 本轮 507 + 帖子成员
+	// 一次批量详情取 JPEG 封面/标题/集数，失败不影响主结果。
+	batchIDs := make([]string, 0, len(planDramas)+len(dramas))
+	seenBatch := map[string]bool{}
+	addBatch := func(id string) {
+		if id != "" && !seenBatch[id] {
+			seenBatch[id] = true
+			batchIDs = append(batchIDs, id)
 		}
-		for _, d := range dramas {
-			addBatch(d.SeriesID)
+	}
+	for _, d := range planDramas {
+		addBatch(d.SeriesID)
+	}
+	for _, d := range dramas {
+		addBatch(d.SeriesID)
+	}
+	for i := range planPosts {
+		for _, m := range planPosts[i].Members {
+			addBatch(m.SeriesID)
 		}
-		for i := range planPosts {
-			for _, m := range planPosts[i].Members {
-				addBatch(m.SeriesID)
+	}
+	if len(batchIDs) > 0 {
+		// 批量部分失败也用已取到的详情补封面/成员；只有整批
+		// 成功时才剔除未解析成员（见下方），部分失败时缺席
+		// 可能是分块失败，不能当作不可播成员清掉。
+		if details, batchErr := c.GetSeriesBatch(ctx, batchIDs); len(details) > 0 {
+			byID := make(map[string]*model.Series, len(details))
+			for _, d := range details {
+				if d.Series != nil {
+					byID[d.Series.ID] = d.Series
+				}
 			}
-		}
-		if len(batchIDs) > 0 {
-			if details, err := c.GetSeriesBatch(ctx, batchIDs); err == nil {
-				byID := make(map[string]*model.Series, len(details))
-				for _, d := range details {
-					if d.Series != nil {
-						byID[d.Series.ID] = d.Series
+			for i := range planDramas {
+				if s, ok := byID[planDramas[i].SeriesID]; ok {
+					planDramas[i].FallbackCover = s.CoverURL
+				}
+			}
+			for i := range dramas {
+				if s, ok := byID[dramas[i].SeriesID]; ok {
+					dramas[i].FallbackCover = s.CoverURL
+				}
+			}
+			for i := range planPosts {
+				for j := range planPosts[i].Members {
+					if s, ok := byID[planPosts[i].Members[j].SeriesID]; ok {
+						planPosts[i].Members[j].Title = s.Title
+						planPosts[i].Members[j].EpisodeCount = s.EpisodeCount
+						planPosts[i].Members[j].Cover = s.CoverURL
+						planPosts[i].Members[j].Heat = s.Heat
+						planPosts[i].Members[j].Category = memberCategory(s)
 					}
 				}
-				for i := range planDramas {
-					if s, ok := byID[planDramas[i].SeriesID]; ok {
-						planDramas[i].FallbackCover = s.CoverURL
-					}
-				}
-				for i := range dramas {
-					if s, ok := byID[dramas[i].SeriesID]; ok {
-						dramas[i].FallbackCover = s.CoverURL
-					}
-				}
-				for i := range planPosts {
-					for j := range planPosts[i].Members {
-						if s, ok := byID[planPosts[i].Members[j].SeriesID]; ok {
-							planPosts[i].Members[j].Title = s.Title
-							planPosts[i].Members[j].EpisodeCount = s.EpisodeCount
-							planPosts[i].Members[j].Cover = s.CoverURL
-							planPosts[i].Members[j].Heat = s.Heat
-							planPosts[i].Members[j].Category = memberCategory(s)
-						}
-					}
-					// 批量成功才剔掉没解析出来的成员（标题仍为空）：这种
-					// id 不是可播的短剧（如下架/小说 id），留着会在卡片
-					// 副标题（取首部标题）与详情页成员行里各占一个空行；
-					// 批量本身失败时不动——免得一次瞬时失败把全部成员清掉。
+				// 批量成功才剔掉没解析出来的成员（标题仍为空）：这种
+				// id 不是可播的短剧（如下架/小说 id），留着会在卡片
+				// 副标题（取首部标题）与详情页成员行里各占一个空行；
+				// 批量本身失败时不动——免得一次瞬时失败把全部成员清掉。
+				if batchErr == nil {
 					kept := planPosts[i].Members[:0]
 					for _, m := range planPosts[i].Members {
 						if m.Title != "" {
@@ -594,96 +673,153 @@ func (c *Client) GuessYouLike(ctx context.Context, seriesID string) (*model.Gues
 				}
 			}
 		}
-		c.guessMu.Lock()
-		defer c.guessMu.Unlock()
-		sess := c.guessSession
-		created := false
-		if fresh {
-			// 本轮内容确定后才建会话：plan 失败还没建，重试重走
-			// plan（可能轮换到另一批混排），不丢、不跳。并发调用
-			// 已建了同剧、同身份会话时复用它（首屏内容仍按本轮
-			// 的 plan 结果返回，去重在下面拦）；身份不同则整会话
-			// 替换，旧线程不带进新身份。首轮 cc 失败降级时会话
-			// 线程停在 plan 的 offset/session/has_more，续拉原样
-			// 重试同一轮。
-			if sess == nil || sess.seriesID != seriesID || sess.gen != gen || sess.identityKey != identityKey {
-				sess = &guessSession{
-					seriesID: seriesID, cellID: cellID, sessionID: sessionID,
-					offset: offset, hasMore: hasMore,
-					gen: gen, identityKey: identityKey, seen: map[string]bool{},
-				}
-				c.guessSession = sess
-				created = true
-			} else if sess.sessionID == "" {
+	}
+	c.guessMu.Lock()
+	defer c.guessMu.Unlock()
+	sess := c.guessSession
+	created := false
+	if fresh {
+		// 本轮内容确定后才建会话：plan 失败还没建，重试重走
+		// plan（可能轮换到另一批混排），不丢、不跳。并发调用
+		// 已建了同剧、同身份会话时复用它（首屏内容仍按本轮
+		// 的 plan 结果返回，去重在下面拦）；身份不同则整会话
+		// 替换，旧线程不带进新身份。首轮 cc 失败降级时会话
+		// 线程停在 plan 的 offset/session/has_more，续拉原样
+		// 重试同一轮。
+		if sess == nil || sess.seriesID != seriesID || sess.gen != gen || sess.identityKey != identityKey ||
+			(rebuild && sess == oldSess) {
+			seen := carrySeen
+			if seen == nil {
+				seen = map[string]bool{}
+			}
+			seenPosts := carryPosts
+			if seenPosts == nil {
+				seenPosts = map[string]bool{}
+			}
+			sess = &guessSession{
+				seriesID: seriesID, cellID: cellID, sessionID: sessionID,
+				offset: offset, hasMore: hasMore,
+				gen: gen, identityKey: identityKey, seen: seen, seenPosts: seenPosts,
+			}
+			if ccErr != nil {
+				// 首轮 cc 失败降级：已连续卡一次，续拉再失败即达
+				// 阈值重建，不无限重试同一 offset。
+				sess.stuck = 1
+			}
+			c.guessSession = sess
+			created = true
+		} else {
+			// 并发复用会话时把重建携带的去重集并进去。
+			if sess.seen == nil {
+				sess.seen = map[string]bool{}
+			}
+			for id := range carrySeen {
+				sess.seen[id] = true
+			}
+			if sess.seenPosts == nil {
+				sess.seenPosts = map[string]bool{}
+			}
+			for id := range carryPosts {
+				sess.seenPosts[id] = true
+			}
+			if sess.sessionID == "" {
 				sess.sessionID = sessionID
 			}
 		}
-		if sess == nil || sess.seriesID != seriesID || sess.cellID != cellID ||
-			sess.gen != gen || sess.identityKey != identityKey {
-			return &model.GuessYouLike{}, nil
+	}
+	if sess == nil || sess.seriesID != seriesID || sess.cellID != cellID ||
+		sess.gen != gen || sess.identityKey != identityKey {
+		return &model.GuessYouLike{}, false, nil
+	}
+	if ccDone && (!fresh || created) {
+		// 官方线程写回：下一轮 offset/session_id 照带，
+		// has_more=false 后停拉。并发复用会话时不回退它的
+		// 线程（本轮内容仍按 seen 去重返回）。
+		sess.offset = ccPage.NextOffset
+		sess.hasMore = ccPage.HasMore
+		if ccPage.SessionID != "" {
+			sess.sessionID = ccPage.SessionID
 		}
-		if ccDone && (!fresh || created) {
-			// 官方线程写回：下一轮 offset/session_id 照带，
-			// has_more=false 后停拉。并发复用会话时不回退它的
-			// 线程（本轮内容仍按 seen 去重返回）。
-			sess.offset = ccPage.NextOffset
-			sess.hasMore = ccPage.HasMore
-			if ccPage.SessionID != "" {
-				sess.sessionID = ccPage.SessionID
+		if ccPage.HasMore && ccPage.NextOffset <= offset {
+			// offset 不前进却宣称还有更多：原样续拉只会重复
+			// 同一批。连续达阈值标记重建（本轮内容照常返回，
+			// 下一轮重走 plan 并保留 seen 去重）。
+			sess.stuck++
+			if sess.stuck >= guessStuckThreshold {
+				sess.rebuild = true
 			}
+		} else {
+			sess.stuck = 0
+			sess.rebuild = false
 		}
-		// 先记首屏的 507，再记本轮 cell/change 的 507；两处都按
-		// seen 拦一道（首轮 cc 常与 plan 同批）。
-		var newPlanDramas []model.GuessDrama
-		for _, d := range planDramas {
-			if d.SeriesID == "" || sess.seen[d.SeriesID] {
+	}
+	// 先记首屏的 507，再记本轮 cell/change 的 507；两处都按
+	// seen 拦一道（首轮 cc 常与 plan 同批）。
+	var newPlanDramas []model.GuessDrama
+	for _, d := range planDramas {
+		if d.SeriesID == "" || sess.seen[d.SeriesID] {
+			continue
+		}
+		sess.seen[d.SeriesID] = true
+		newPlanDramas = append(newPlanDramas, d)
+	}
+	var newCCDramas []model.GuessDrama
+	for _, d := range dramas {
+		if d.SeriesID == "" || sess.seen[d.SeriesID] {
+			continue
+		}
+		sess.seen[d.SeriesID] = true
+		newCCDramas = append(newCCDramas, d)
+	}
+	// 帖子按 seenPosts 去重并记录：重建轮 plan 可能再回同一
+	// 帖子，不重复返回（首轮语义不变，帖子仍只在 plan 轮出现）。
+	if sess.seenPosts == nil {
+		sess.seenPosts = map[string]bool{}
+	}
+	var newPosts []model.GuessPost
+	for _, pp := range planPosts {
+		if pp.PostID != "" {
+			if sess.seenPosts[pp.PostID] {
 				continue
 			}
-			sess.seen[d.SeriesID] = true
-			newPlanDramas = append(newPlanDramas, d)
+			sess.seenPosts[pp.PostID] = true
 		}
-		var newCCDramas []model.GuessDrama
-		for _, d := range dramas {
-			if d.SeriesID == "" || sess.seen[d.SeriesID] {
-				continue
-			}
-			sess.seen[d.SeriesID] = true
-			newCCDramas = append(newCCDramas, d)
+		newPosts = append(newPosts, pp)
+	}
+	planPosts = newPosts
+	// 首轮混排顺序只保留本轮实际返回的条目（并发调用已把某条
+	// 记入 seen 时它不在 Dramas 里，Order 里也不留它），其后
+	// 追加本轮 cell/change 新出的短剧；续拉轮次 Order 为空。
+	var order []string
+	if fresh {
+		keptDrama := map[string]bool{}
+		for _, d := range newPlanDramas {
+			keptDrama[d.SeriesID] = true
 		}
-		// 首轮混排顺序只保留本轮实际返回的条目（并发调用已把某条
-		// 记入 seen 时它不在 Dramas 里，Order 里也不留它），其后
-		// 追加本轮 cell/change 新出的短剧；续拉轮次 Order 为空。
-		var order []string
-		if fresh {
-			keptDrama := map[string]bool{}
-			for _, d := range newPlanDramas {
-				keptDrama[d.SeriesID] = true
-			}
-			keptPost := map[string]bool{}
-			for _, pp := range planPosts {
-				keptPost[pp.PostID] = true
-			}
-			for _, k := range planOrder {
-				if strings.HasPrefix(k, "d:") {
-					if keptDrama[strings.TrimPrefix(k, "d:")] {
-						order = append(order, k)
-					}
-				} else if strings.HasPrefix(k, "p:") {
-					if keptPost[strings.TrimPrefix(k, "p:")] {
-						order = append(order, k)
-					}
+		keptPost := map[string]bool{}
+		for _, pp := range planPosts {
+			keptPost[pp.PostID] = true
+		}
+		for _, k := range planOrder {
+			if strings.HasPrefix(k, "d:") {
+				if keptDrama[strings.TrimPrefix(k, "d:")] {
+					order = append(order, k)
+				}
+			} else if strings.HasPrefix(k, "p:") {
+				if keptPost[strings.TrimPrefix(k, "p:")] {
+					order = append(order, k)
 				}
 			}
-			for _, d := range newCCDramas {
-				order = append(order, "d:"+d.SeriesID)
-			}
 		}
-		return &model.GuessYouLike{
-			Dramas: append(newPlanDramas, newCCDramas...),
-			Posts:  planPosts,
-			Order:  order,
-		}, nil
-	})
+		for _, d := range newCCDramas {
+			order = append(order, "d:"+d.SeriesID)
+		}
+	}
+	return &model.GuessYouLike{
+		Dramas: append(newPlanDramas, newCCDramas...),
+		Posts:  planPosts,
+		Order:  order,
+	}, false, nil
 }
 
 // ResetGuessYouLike 清掉 GuessYouLike 的分页会话（cell_id + 已见
@@ -840,9 +976,11 @@ func (c *Client) groupRelatedWorks(ctx context.Context, out []model.RelatedWork)
 		ids = append(ids, w.SeriesID)
 	}
 	details, err := c.getSeriesBatchParallel(ctx, ids)
-	if err != nil {
+	if err != nil && len(details) == 0 {
 		return dedupeRelatedByTitle(out)
 	}
+	// 部分分块失败时用已取到的详情分组：缺席条目按单季成卡、
+	// 季数走 Seasons() 兜底，好过整行退回标题推断。
 	byID := make(map[string]model.Series, len(details))
 	for _, d := range details {
 		if d.Series != nil {
@@ -917,7 +1055,8 @@ func (c *Client) groupRelatedWorks(ctx context.Context, out []model.RelatedWork)
 // getSeriesBatchParallel 与 GetSeriesBatch 相同，但把分块请求并行发出。
 // 相关短剧行一次要查几十部剧的合集 id：串行分块 40 条约 7.6 秒，
 // 4 路并行约 3.4 秒（2026-12-07 实测）。返回顺序不保证与请求一致，
-// 调用方只按 id 查表，不依赖顺序；任一分块失败则整体失败。
+// 调用方只按 id 查表，不依赖顺序；分块失败保留其余分块的部分
+// 结果并返回第一个错误（与 GetSeriesBatch 同口径）。
 func (c *Client) getSeriesBatchParallel(ctx context.Context, ids []string) ([]model.SeriesDetail, error) {
 	if len(ids) <= seriesBatchSize {
 		return c.GetSeriesBatch(ctx, ids)
@@ -941,13 +1080,14 @@ func (c *Client) getSeriesBatchParallel(ctx context.Context, ids []string) ([]mo
 	wg.Wait()
 	close(ch)
 	var out []model.SeriesDetail
+	var firstErr error
 	for r := range ch {
-		if r.err != nil {
-			return nil, r.err
+		if r.err != nil && firstErr == nil {
+			firstErr = r.err
 		}
 		out = append(out, r.details...)
 	}
-	return out, nil
+	return out, firstErr
 }
 
 // seasonIndexTailRe 匹配标题末尾的「第X季」（X 为阿拉伯数字或中文数字）。
