@@ -510,6 +510,7 @@ class Episode {
   final String seriesId;
   final int number;
   final String title;
+  final int durationMs;
   /// 服务端禁止播放该分集时，Playable 为 false（video_list[].disable_play）。
   final bool playable;
   /// Vertical 标记竖屏画幅的分集。
@@ -530,6 +531,7 @@ class Episode {
     this.seriesId = '',
     this.number = 0,
     this.title = '',
+    this.durationMs = 0,
     this.playable = false,
     this.vertical = false,
     this.isNew = false,
@@ -546,6 +548,7 @@ class Episode {
         seriesId: _asString(j['series_id']),
         number: _asInt(j['number']),
         title: _asString(j['title']),
+        durationMs: _asInt(j['duration_ms']),
         playable: _asBool(j['playable']),
         vertical: _asBool(j['vertical']),
         isNew: _asBool(j['is_new']),
@@ -562,6 +565,7 @@ class Episode {
         'series_id': seriesId,
         'number': number,
         'title': title,
+        'duration_ms': durationMs,
         'playable': playable,
         'vertical': vertical,
         'is_new': isNew,
@@ -1910,9 +1914,13 @@ class RelatedWork {
   final String tagText;
   final bool vertical;
   final bool upcoming;
-  /// SeasonCount 是同 IP 该部剧的真实季数：系列剧行
-  /// （Seasons，与详情页选季同一份数据）给出的季数，不是本次
-  /// plan 返回里数出来的条数——plan 每次只抽一部分季回来。
+  /// SeasonCount 是同 IP 该部剧相关行显示的季数：已上线季的
+  /// 行数，取系列剧行（Seasons，与详情页选季同一份数据）逐行
+  /// 判已上线后得出，待上线/预约季不计（用户 2026-12-08 定）；
+  /// 季表缺号也按实际行数算（如聚宝仙盆无 S7 行、已上线
+  /// 15 行，显示 15）。不是本次 plan 返回里数出来的条数——
+  /// plan 每次只抽一部分季回来。全未上线时为 0，调用方据此
+  /// 不显示季数。
   final int seasonCount;
 
   const RelatedWork({

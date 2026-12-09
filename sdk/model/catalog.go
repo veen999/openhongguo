@@ -366,8 +366,10 @@ type Episode struct {
 	SeriesID string `json:"series_id"`
 	Number   int    `json:"number"`
 	Title    string `json:"title,omitempty"`
-	// Duration 是分集时长，列表给出时才有。
-	Duration time.Duration `json:"-"`
+	// Duration 是分集时长，列表给出时才有。DurationMs 是同一时长的
+	// 毫秒数，随 JSON 下发给绑定层（弹幕按 30 秒窗翻页要用真时长）。
+	Duration   time.Duration `json:"-"`
+	DurationMs int64         `json:"duration_ms,omitempty"`
 	// 服务端禁止播放该分集时，Playable 为 false（video_list[].disable_play）。
 	Playable bool `json:"playable"`
 	// Vertical 标记竖屏画幅的分集。

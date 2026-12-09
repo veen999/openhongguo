@@ -492,6 +492,7 @@ public struct Episode: Codable, Hashable, Sendable {
     public var seriesId: String
     public var number: Int
     public var title: String
+    public var durationMs: Int
     /// 服务端禁止播放该分集时，Playable 为 false（video_list[].disable_play）。
     public var playable: Bool
     /// Vertical 标记竖屏画幅的分集。
@@ -507,11 +508,12 @@ public struct Episode: Codable, Hashable, Sendable {
     public var commentCount: Int
     public var diggCount: Int
 
-    public init(id: String = "", seriesId: String = "", number: Int = 0, title: String = "", playable: Bool = false, vertical: Bool = false, isNew: Bool = false, coverUrl: String = "", coverExpiresAt: String = "", contentType: ContentType = ContentType(rawValue: 0), commentCount: Int = 0, diggCount: Int = 0) {
+    public init(id: String = "", seriesId: String = "", number: Int = 0, title: String = "", durationMs: Int = 0, playable: Bool = false, vertical: Bool = false, isNew: Bool = false, coverUrl: String = "", coverExpiresAt: String = "", contentType: ContentType = ContentType(rawValue: 0), commentCount: Int = 0, diggCount: Int = 0) {
         self.id = id
         self.seriesId = seriesId
         self.number = number
         self.title = title
+        self.durationMs = durationMs
         self.playable = playable
         self.vertical = vertical
         self.isNew = isNew
@@ -527,6 +529,7 @@ public struct Episode: Codable, Hashable, Sendable {
         case seriesId = "series_id"
         case number
         case title
+        case durationMs = "duration_ms"
         case playable
         case vertical
         case isNew = "is_new"
@@ -543,6 +546,7 @@ public struct Episode: Codable, Hashable, Sendable {
         self.seriesId = try c.decodeIfPresent(String.self, forKey: .seriesId) ?? ""
         self.number = try c.decodeIfPresent(Int.self, forKey: .number) ?? 0
         self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.durationMs = try c.decodeIfPresent(Int.self, forKey: .durationMs) ?? 0
         self.playable = try c.decodeIfPresent(Bool.self, forKey: .playable) ?? false
         self.vertical = try c.decodeIfPresent(Bool.self, forKey: .vertical) ?? false
         self.isNew = try c.decodeIfPresent(Bool.self, forKey: .isNew) ?? false
@@ -1828,9 +1832,13 @@ public struct RelatedWork: Codable, Hashable, Sendable {
     public var tagText: String
     public var vertical: Bool
     public var upcoming: Bool
-    /// SeasonCount 是同 IP 该部剧的真实季数：系列剧行
-    /// （Seasons，与详情页选季同一份数据）给出的季数，不是本次
-    /// plan 返回里数出来的条数——plan 每次只抽一部分季回来。
+    /// SeasonCount 是同 IP 该部剧相关行显示的季数：已上线季的
+    /// 行数，取系列剧行（Seasons，与详情页选季同一份数据）逐行
+    /// 判已上线后得出，待上线/预约季不计（用户 2026-12-08 定）；
+    /// 季表缺号也按实际行数算（如聚宝仙盆无 S7 行、已上线
+    /// 15 行，显示 15）。不是本次 plan 返回里数出来的条数——
+    /// plan 每次只抽一部分季回来。全未上线时为 0，调用方据此
+    /// 不显示季数。
     public var seasonCount: Int
 
     public init(seriesId: String = "", title: String = "", cover: String = "", episodeCount: Int = 0, score: String = "", seasonIndex: Int = 0, tagText: String = "", vertical: Bool = false, upcoming: Bool = false, seasonCount: Int = 0) {

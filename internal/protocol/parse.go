@@ -1017,6 +1017,7 @@ func parseSeriesPayload(payload wireSeriesPayload) (*model.Series, []model.Episo
 		episodes = append(episodes, model.Episode{
 			ID: eid, SeriesID: seriesID, Number: number, Title: title,
 			Duration:       time.Duration(e.Duration) * time.Second,
+			DurationMs:     int64(e.Duration) * 1000,
 			Playable:       !e.DisablePlay,
 			Vertical:       e.Vertical,
 			IsNew:          e.IsNewlyUpd,
@@ -1637,7 +1638,8 @@ func ParseAlbumUGC(raw []byte, albumID string) (*model.Album, []model.Episode, e
 		}
 		ep := model.Episode{
 			ID: vid, SeriesID: id, Number: i + 1, Title: row.Title,
-			Duration: time.Duration(row.Duration) * time.Second,
+			Duration:   time.Duration(row.Duration) * time.Second,
+			DurationMs: int64(row.Duration) * 1000,
 			Playable: playable, Vertical: vertical,
 			CoverURL: row.Cover, CoverExpiresAt: URLLifetime(row.Cover),
 			ContentType: model.ContentType(row.ContentType),
