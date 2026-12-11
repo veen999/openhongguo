@@ -3956,12 +3956,19 @@ type GuessMixed struct {
 	// SessionID 是 plan 顶层 session_id；官方续拉首轮就带上它
 	// （zr3.f0.K 取 GetBookMallHomePageResponse.sessionId）。
 	SessionID string
-	// NextOffset 是 plan 顶层 next_offset；官方 t()=false 分支的
-	// 首轮 cell/change offset 取它（实测为 0，首轮回 plan 同批，
-	// 之后按 cell/change 的 next_offset 线程推进）。
+	// NextOffset 是 plan 顶层 next_offset（实测恒为 0，不作续拉
+	// 起点：offset=0 只会回 plan 同批，某些锚点还会 has_more=false
+	// 误判池尽）。
 	NextOffset int64
-	// HasMore 是 506 格自身的 has_more（官方 zr3.f0.I 存它作
-	// loadMore 门控）。
+	// CellNextOffset 是 506 格自身的 next_offset，首轮 cell/change
+	// 的 offset 取它（官方 zr3.f0.K 的 t()=true 分支取最后一格
+	// nextOffset）。2026-12-10 探针：《战神归来：猎王的养家路》
+	// plan 格 has_more=false、next_offset=6，offset=6 续拉
+	// has_more=true 且一路到 118 部；废土/灵葫同法 126/263 部。
+	CellNextOffset int64
+	// HasMore 是 506 格自身的 has_more。注意它只表示同题材池，
+	// with_other_genre 扩池后格内 has_more=false 仍可能有续拉
+	// 内容（见 CellNextOffset），不能单独作停拉门控。
 	HasMore bool
 	// Dramas 是 plan 里的 507，按原序。
 	Dramas []model.GuessDrama
@@ -4019,6 +4026,9 @@ func ParsePlanGuessMixed(raw []byte) (GuessMixed, error) {
 		return GuessMixed{SessionID: env.SessionID, NextOffset: env.NextOffset}, nil
 	}
 	out := GuessMixed{SessionID: env.SessionID, NextOffset: env.NextOffset, HasMore: slot["has_more"] == true}
+	if f, ok := asFloat(slot["next_offset"]); ok {
+		out.CellNextOffset = int64(f)
+	}
 	if s, ok := slot["cell_id_str"].(string); ok && s != "" {
 		out.CellID = s
 	} else {

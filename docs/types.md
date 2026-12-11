@@ -307,6 +307,7 @@ GuessYouLike 是详情页「猜你喜欢」区的一轮取回：plan（from= det
 |---|---|---|---|
 | `dramas` | `dramas` | [GuessDrama](#guessdrama) 列表 |  |
 | `posts` | `posts` | [GuessPost](#guesspost) 列表 |  |
+| `has_more` | `hasMore` | bool | HasMore 是本轮之后服务端是否还有续拉内容（cell/change 的 has_more；首轮 plan 格 has_more=false 但扩池续拉仍有内容时也为 true）。App 以它判耗尽，不能只看本轮有没有新短剧：offset 前进的轮次可能整轮是已见/帖子，0 新不等于池尽。 |
 | `order` | `order` | string 列表 | Order 是首轮混排顺序（见上）；续拉轮次为空。 |
 
 ### HotBoard

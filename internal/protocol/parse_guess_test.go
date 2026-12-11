@@ -232,8 +232,8 @@ func TestParsePlanGuessMixed(t *testing.T) {
 	if mixed.CellID != "6975711477277655048" {
 		t.Errorf("cell id = %q, want 6975711477277655048", mixed.CellID)
 	}
-	if mixed.SessionID != "plan-session" || mixed.NextOffset != 0 || !mixed.HasMore {
-		t.Errorf("mixed thread = session %q nextOffset %d hasMore %v, want plan-session/0/true (top next_offset, cell has_more)", mixed.SessionID, mixed.NextOffset, mixed.HasMore)
+	if mixed.SessionID != "plan-session" || mixed.NextOffset != 0 || mixed.CellNextOffset != 6 || !mixed.HasMore {
+		t.Errorf("mixed thread = session %q nextOffset %d cellNextOffset %d hasMore %v, want plan-session/0/6/true (top next_offset, cell next_offset/has_more)", mixed.SessionID, mixed.NextOffset, mixed.CellNextOffset, mixed.HasMore)
 	}
 	if len(mixed.Dramas) != 1 {
 		t.Fatalf("got %d dramas, want 1 (dedupe)", len(mixed.Dramas))

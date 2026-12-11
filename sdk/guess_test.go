@@ -49,8 +49,9 @@ func TestGuessYouLikeTimeout(t *testing.T) {
 
 // guessHandler 是猜你喜欢会话测试的假服务端（官方线程）：plan
 // 首屏回剧 A（顶层 session_id=s0、next_offset=0，506 格
-// has_more=true）；cell/change 按 offset 出新——offset=0 回 A
-// 同批（next_offset=6），offset=6 回 B（next_offset=12），
+// has_more=false、next_offset=6——2026-12-10 用户锚点实测形状：
+// 格 has_more=false 只是同题材池尽，扩池内容在 offset=6 之后）；
+// cell/change 按 offset 出新——offset=6 回 B（next_offset=12），
 // offset=12 回 C 并 has_more=false；failFirstCC 时首轮
 // cell/change 报 110001。
 type guessHandler struct {
@@ -71,7 +72,7 @@ type guessHandler struct {
 func (g *guessHandler) handler(t *testing.T) http.Handler {
 	register := fixture(t, "register-response.json")
 	batch := fixture(t, "series-batch.json")
-	plan := []byte(`{"code":0,"session_id":"s0","next_offset":0,"has_more":true,"data":[{"show_type":506,"cell_id_str":"6975711477277655048","has_more":true,"next_offset":6,"cell_data":[{"show_type":507,"video_data":[{"series_id":"7100000000000101","title":"剧A","cover":"https://x/a.heic"}]},{"show_type":557,"post_data":[{"post_id":7716695187505840664,"post_type":22,"title":"帖子","cover_url":"https://x/cover.heic","content":"{\"materials\":[{\"type\":\"series_card_id\",\"data\":{\"series_card_id\":\"7100000000000101\"}}],\"skeleton\":{\"data\":\"<h1>帖子</h1><p>正文</p><cc_material_0 data-type=\\\"series_card_id\\\" />\"}}"}]}]}]}`)
+	plan := []byte(`{"code":0,"session_id":"s0","next_offset":0,"has_more":true,"data":[{"show_type":506,"cell_id_str":"6975711477277655048","has_more":false,"next_offset":6,"cell_data":[{"show_type":507,"video_data":[{"series_id":"7100000000000101","title":"剧A","cover":"https://x/a.heic"}]},{"show_type":557,"post_data":[{"post_id":7716695187505840664,"post_type":22,"title":"帖子","cover_url":"https://x/cover.heic","content":"{\"materials\":[{\"type\":\"series_card_id\",\"data\":{\"series_card_id\":\"7100000000000101\"}}],\"skeleton\":{\"data\":\"<h1>帖子</h1><p>正文</p><cc_material_0 data-type=\\\"series_card_id\\\" />\"}}"}]}]}]}`)
 	cc := func(id, title, nextOffset string, hasMore bool) []byte {
 		return []byte(`{"code":0,"data":{"session_id":"s1","next_offset":` + nextOffset + `,"has_more":` + map[bool]string{true: "true", false: "false"}[hasMore] + `,"cell_view":{"cell_data":[{"show_type":507,"video_data":[{"series_id":"` + id + `","title":"` + title + `","cover":"https://x/c.heic"}]}]}}}`)
 	}
@@ -118,11 +119,12 @@ func (g *guessHandler) handler(t *testing.T) http.Handler {
 }
 
 // TestGuessYouLikeOfficialThread 官方线程：首轮 cell/change 带
-// plan 顶层 session_id + offset=顶层 next_offset + extra_params、
-// 无 filter_ids，回 plan 同批被 seen 拦掉；续拉 offset/session_id
-// 按上一轮 next_offset/session_id 推进；has_more=false 后再调
-// 直接回空、不再发请求（2026-12-08 反编译 zr3.f0 + 探针
-// probe-guess-official.txt：废土 60 部、灵葫 118 部）。
+// plan 顶层 session_id + offset=506 格 next_offset + extra_params、
+// 无 filter_ids（plan 格 has_more=false 也照拉，扩池内容在格
+// next_offset 之后）；续拉 offset/session_id 按上一轮
+// next_offset/session_id 推进；has_more=false 后再调直接回空、
+// 不再发请求（2026-12-08 反编译 zr3.f0 + 2026-12-10 锚点探针：
+// plan 4 部 has_more=false，offset=6 续拉到 118 部）。
 func TestGuessYouLikeOfficialThread(t *testing.T) {
 	g := &guessHandler{}
 	client, _ := testClient(t, g.handler(t))
@@ -131,8 +133,11 @@ func TestGuessYouLikeOfficialThread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first.Dramas) != 1 || first.Dramas[0].SeriesID != "7100000000000101" {
-		t.Fatalf("first dramas = %+v, want [A] (cc round 1 repeats plan)", first.Dramas)
+	if len(first.Dramas) != 2 || first.Dramas[0].SeriesID != "7100000000000101" || first.Dramas[1].SeriesID != "7100000000000102" {
+		t.Fatalf("first dramas = %+v, want [A B] (plan + cc at cell next_offset despite cell has_more=false)", first.Dramas)
+	}
+	if !first.HasMore {
+		t.Errorf("first HasMore = false, want true (cc has_more)")
 	}
 	// 成员剧分类来自批量详情 secondary_infos 的 data_type=3 行
 	// （fixture 里是「古装」），零额外请求。
@@ -146,29 +151,25 @@ func TestGuessYouLikeOfficialThread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(second.Dramas) != 1 || second.Dramas[0].SeriesID != "7100000000000102" {
-		t.Fatalf("second dramas = %+v, want [B]", second.Dramas)
+	if len(second.Dramas) != 1 || second.Dramas[0].SeriesID != "7100000000000103" {
+		t.Fatalf("second dramas = %+v, want [C]", second.Dramas)
+	}
+	if second.HasMore {
+		t.Errorf("second HasMore = true, want false (cc has_more=false)")
 	}
 	third, err := client.GuessYouLike(ctx, "7707978318166903833")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(third.Dramas) != 1 || third.Dramas[0].SeriesID != "7100000000000103" {
-		t.Fatalf("third dramas = %+v, want [C]", third.Dramas)
+	if len(third.Dramas) != 0 || third.HasMore {
+		t.Fatalf("third = %+v, want empty + HasMore=false after has_more=false", third)
 	}
-	fourth, err := client.GuessYouLike(ctx, "7707978318166903833")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(fourth.Dramas) != 0 {
-		t.Fatalf("fourth dramas = %+v, want empty after has_more=false", fourth.Dramas)
-	}
-	if g.planCalls != 1 || g.ccCalls != 3 {
-		t.Fatalf("planCalls=%d ccCalls=%d, want 1/3 (no request after has_more=false)", g.planCalls, g.ccCalls)
+	if g.planCalls != 1 || g.ccCalls != 2 {
+		t.Fatalf("planCalls=%d ccCalls=%d, want 1/2 (no request after has_more=false)", g.planCalls, g.ccCalls)
 	}
 	q0 := g.ccQueries[0]
-	if q0.Get("session_id") != "s0" || q0.Get("offset") != "0" {
-		t.Errorf("first cc session/offset = %q/%q, want s0/0 (plan top level)", q0.Get("session_id"), q0.Get("offset"))
+	if q0.Get("session_id") != "s0" || q0.Get("offset") != "6" {
+		t.Errorf("first cc session/offset = %q/%q, want s0/6 (plan session, cell next_offset)", q0.Get("session_id"), q0.Get("offset"))
 	}
 	if q0.Get("extra_params") != `{"show_double_col":"1","with_other_genre":"1"}` {
 		t.Errorf("first cc extra_params = %q", q0.Get("extra_params"))
@@ -180,12 +181,8 @@ func TestGuessYouLikeOfficialThread(t *testing.T) {
 		t.Errorf("first cc limit/client_req_type/related = %q/%q/%q", q0.Get("limit"), q0.Get("client_req_type"), q0.Get("related_book_id"))
 	}
 	q1 := g.ccQueries[1]
-	if q1.Get("session_id") != "s1" || q1.Get("offset") != "6" {
-		t.Errorf("second cc session/offset = %q/%q, want s1/6", q1.Get("session_id"), q1.Get("offset"))
-	}
-	q2 := g.ccQueries[2]
-	if q2.Get("offset") != "12" {
-		t.Errorf("third cc offset = %q, want 12", q2.Get("offset"))
+	if q1.Get("session_id") != "s1" || q1.Get("offset") != "12" {
+		t.Errorf("second cc session/offset = %q/%q, want s1/12", q1.Get("session_id"), q1.Get("offset"))
 	}
 }
 
@@ -203,24 +200,16 @@ func TestGuessYouLikeFirstCCFailureKeepsPlan(t *testing.T) {
 	if len(first.Dramas) != 1 || first.Dramas[0].SeriesID != "7100000000000101" {
 		t.Fatalf("first dramas = %+v, want [A]", first.Dramas)
 	}
-	// 续拉原样重试 offset=0：回 plan 同批 A，seen 拦掉 = 0 新，
-	// 但线程推进到 offset=6；再下一轮出 B。
+	// 续拉原样重试 offset=6（格 next_offset）：出 B。
 	second, err := client.GuessYouLike(ctx, "7707978318166903833")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(second.Dramas) != 0 {
-		t.Fatalf("second dramas = %+v, want empty (retry round repeats plan A)", second.Dramas)
+	if len(second.Dramas) != 1 || second.Dramas[0].SeriesID != "7100000000000102" {
+		t.Fatalf("second dramas = %+v, want [B] (retry at cell next_offset)", second.Dramas)
 	}
-	third, err := client.GuessYouLike(ctx, "7707978318166903833")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(third.Dramas) != 1 || third.Dramas[0].SeriesID != "7100000000000102" {
-		t.Fatalf("third dramas = %+v, want [B]", third.Dramas)
-	}
-	if g.planCalls != 1 || g.ccCalls != 3 {
-		t.Fatalf("planCalls=%d ccCalls=%d, want 1/3", g.planCalls, g.ccCalls)
+	if g.planCalls != 1 || g.ccCalls != 2 {
+		t.Fatalf("planCalls=%d ccCalls=%d, want 1/2", g.planCalls, g.ccCalls)
 	}
 }
 
@@ -244,8 +233,8 @@ func TestGuessYouLikeIdentityChangeRestartsSession(t *testing.T) {
 	if g.planCalls != 2 {
 		t.Fatalf("planCalls = %d, want 2 (identity change re-plans)", g.planCalls)
 	}
-	if len(again.Dramas) != 1 {
-		t.Fatalf("again dramas = %d, want 1 (fresh plan A, cc repeats it)", len(again.Dramas))
+	if len(again.Dramas) != 2 {
+		t.Fatalf("again dramas = %d, want 2 (fresh plan A + cc B)", len(again.Dramas))
 	}
 }
 
@@ -254,15 +243,15 @@ func TestGuessYouLikeIdentityChangeRestartsSession(t *testing.T) {
 // 同身份重走 plan 重建，保留 seen/seenPosts（剧 A 与帖子不
 // 重复返回），之后续拉正常出新，不再无限重试同一 offset。
 func TestGuessYouLikeContinuationFailureRebuildsSession(t *testing.T) {
-	g := &guessHandler{failOffset: "6", failTimes: 2}
+	g := &guessHandler{failOffset: "12", failTimes: 2}
 	client, _ := testClient(t, g.handler(t))
 	ctx := context.Background()
 	first, err := client.GuessYouLike(ctx, "7707978318166903833")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first.Dramas) != 1 || len(first.Posts) != 1 {
-		t.Fatalf("first = %+v, want drama A + 1 post", first)
+	if len(first.Dramas) != 2 || len(first.Posts) != 1 {
+		t.Fatalf("first = %+v, want dramas A+B + 1 post", first)
 	}
 	// 第一次续拉失败原样报错（瞬时抖动先原样重试一轮）。
 	if _, err := client.GuessYouLike(ctx, "7707978318166903833"); err == nil {
@@ -284,13 +273,13 @@ func TestGuessYouLikeContinuationFailureRebuildsSession(t *testing.T) {
 	if g.planCalls != 2 {
 		t.Fatalf("planCalls = %d, want 2 (session rebuilt via plan)", g.planCalls)
 	}
-	// 重建后续拉正常出新剧 B。
+	// 重建后续拉正常出新剧 C。
 	fourth, err := client.GuessYouLike(ctx, "7707978318166903833")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fourth.Dramas) != 1 || fourth.Dramas[0].SeriesID != "7100000000000102" {
-		t.Fatalf("fourth dramas = %+v, want [B] after rebuild", fourth.Dramas)
+	if len(fourth.Dramas) != 1 || fourth.Dramas[0].SeriesID != "7100000000000103" {
+		t.Fatalf("fourth dramas = %+v, want [C] after rebuild", fourth.Dramas)
 	}
 }
 
@@ -301,38 +290,35 @@ func TestGuessYouLikeStalledOffsetRebuildsSession(t *testing.T) {
 	g := &guessHandler{stall: true}
 	client, _ := testClient(t, g.handler(t))
 	ctx := context.Background()
-	if _, err := client.GuessYouLike(ctx, "7707978318166903833"); err != nil {
+	// 首轮 offset=6 回剧 B 但 next_offset 停在 6：本轮内容照常返回。
+	first, err := client.GuessYouLike(ctx, "7707978318166903833")
+	if err != nil {
 		t.Fatal(err)
 	}
-	// offset=6 回剧 B 但 next_offset 停在 6：本轮内容照常返回。
+	if len(first.Dramas) != 2 {
+		t.Fatalf("first dramas = %+v, want [A B]", first.Dramas)
+	}
+	// 再拉同一 offset 又回剧 B（seen 拦掉 = 0 新），第二次
+	// 不前进达阈值，标记重建。
 	second, err := client.GuessYouLike(ctx, "7707978318166903833")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(second.Dramas) != 1 || second.Dramas[0].SeriesID != "7100000000000102" {
-		t.Fatalf("second dramas = %+v, want [B]", second.Dramas)
-	}
-	// 再拉同一 offset 又回剧 B（seen 拦掉 = 0 新），第二次
-	// 不前进达阈值，标记重建。
-	third, err := client.GuessYouLike(ctx, "7707978318166903833")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(third.Dramas) != 0 {
-		t.Fatalf("third dramas = %+v, want empty (stalled repeat deduped)", third.Dramas)
+	if len(second.Dramas) != 0 {
+		t.Fatalf("second dramas = %+v, want empty (stalled repeat deduped)", second.Dramas)
 	}
 	if g.planCalls != 1 {
 		t.Fatalf("planCalls = %d, want 1 before rebuild round", g.planCalls)
 	}
-	// 下一轮重走 plan 重建：剧 A/帖子已见不重复返回。
-	fourth, err := client.GuessYouLike(ctx, "7707978318166903833")
+	// 下一轮重走 plan 重建：剧 A/B/帖子已见不重复返回。
+	third, err := client.GuessYouLike(ctx, "7707978318166903833")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if g.planCalls != 2 {
 		t.Fatalf("planCalls = %d, want 2 (stalled session rebuilt)", g.planCalls)
 	}
-	if len(fourth.Dramas) != 0 || len(fourth.Posts) != 0 {
-		t.Fatalf("fourth = %+v, want empty (seen not repeated after rebuild)", fourth)
+	if len(third.Dramas) != 0 || len(third.Posts) != 0 {
+		t.Fatalf("third = %+v, want empty (seen not repeated after rebuild)", third)
 	}
 }

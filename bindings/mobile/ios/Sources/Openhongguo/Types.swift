@@ -909,18 +909,25 @@ public struct GuessTextPart: Codable, Hashable, Sendable {
 public struct GuessYouLike: Codable, Hashable, Sendable {
     public var dramas: [GuessDrama]
     public var posts: [GuessPost]
+    /// HasMore 是本轮之后服务端是否还有续拉内容（cell/change 的
+    /// has_more；首轮 plan 格 has_more=false 但扩池续拉仍有内容时
+    /// 也为 true）。App 以它判耗尽，不能只看本轮有没有新短剧：
+    /// offset 前进的轮次可能整轮是已见/帖子，0 新不等于池尽。
+    public var hasMore: Bool
     /// Order 是首轮混排顺序（见上）；续拉轮次为空。
     public var order: [String]
 
-    public init(dramas: [GuessDrama] = [], posts: [GuessPost] = [], order: [String] = []) {
+    public init(dramas: [GuessDrama] = [], posts: [GuessPost] = [], hasMore: Bool = false, order: [String] = []) {
         self.dramas = dramas
         self.posts = posts
+        self.hasMore = hasMore
         self.order = order
     }
 
     enum CodingKeys: String, CodingKey {
         case dramas
         case posts
+        case hasMore = "has_more"
         case order
     }
 
@@ -928,6 +935,7 @@ public struct GuessYouLike: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.dramas = try c.decodeIfPresent([GuessDrama].self, forKey: .dramas) ?? []
         self.posts = try c.decodeIfPresent([GuessPost].self, forKey: .posts) ?? []
+        self.hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore) ?? false
         self.order = try c.decodeIfPresent([String].self, forKey: .order) ?? []
     }
 }

@@ -438,10 +438,12 @@ const guessStuckThreshold = 2
 // （from=detail_page_more_related、scene=10、session_uuid、
 // extra_params=with_other_genre+show_double_col）取 506 格——507
 // 短剧与 557 图文帖按服务端原序混排；再 cell/change 拉第一轮
-// （offset=plan 顶层 next_offset、session_id=plan 顶层、
+// （offset=506 格 next_offset、session_id=plan 顶层、
 // limit=10、client_req_type=2、related_book_id=当前剧、
 // extra_params=show_double_col+with_other_genre、无 filter_ids；
-// 首轮常与 plan 同批，本地 seen 拦掉）。续拉：offset/session_id
+// plan 格 has_more=false 时也照拉——它只表示同题材池，扩池
+// 内容在格 next_offset 之后，2026-12-10 探针锚点 plan 4 部
+// has_more=false、offset=6 续拉一路到 118 部）。续拉：offset/session_id
 // 按上一轮 cell/change 的 next_offset/session_id 线程推进，
 // has_more=false 即停（不换新 session、不重走 plan），后续调用
 // 直接返回空列表。帖子只在首轮取一次（续拉回的 557 忽略）。
@@ -565,8 +567,14 @@ func (c *Client) guessYouLikeOnce(ctx context.Context, seriesID string, p *Devic
 		}
 		cellID = mixed.CellID
 		sessionID = mixed.SessionID
-		offset = mixed.NextOffset
-		hasMore = mixed.HasMore
+		offset = mixed.CellNextOffset
+		if offset <= 0 {
+			offset = mixed.NextOffset
+		}
+		// plan 格 has_more=false 不能停拉：with_other_genre 扩池
+		// 内容在格 next_offset 之后（见上），格 next_offset>0
+		// 就先拉一轮 cell/change，以它的 has_more 为准。
+		hasMore = mixed.HasMore || mixed.CellNextOffset > 0
 		planDramas = mixed.Dramas
 		planPosts = mixed.Posts
 		planOrder = mixed.Order
@@ -816,9 +824,10 @@ func (c *Client) guessYouLikeOnce(ctx context.Context, seriesID string, p *Devic
 		}
 	}
 	return &model.GuessYouLike{
-		Dramas: append(newPlanDramas, newCCDramas...),
-		Posts:  planPosts,
-		Order:  order,
+		Dramas:  append(newPlanDramas, newCCDramas...),
+		Posts:   planPosts,
+		HasMore: sess.hasMore,
+		Order:   order,
 	}, false, nil
 }
 

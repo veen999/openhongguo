@@ -470,6 +470,13 @@ export interface GuessYouLike {
   dramas?: GuessDrama[];
   posts?: GuessPost[];
   /**
+   * HasMore 是本轮之后服务端是否还有续拉内容（cell/change 的
+   * has_more；首轮 plan 格 has_more=false 但扩池续拉仍有内容时
+   * 也为 true）。App 以它判耗尽，不能只看本轮有没有新短剧：
+   * offset 前进的轮次可能整轮是已见/帖子，0 新不等于池尽。
+   */
+  has_more: boolean;
+  /**
    * Order 是首轮混排顺序（见上）；续拉轮次为空。
    */
   order?: string[];
