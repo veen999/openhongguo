@@ -102,7 +102,7 @@ func TestChannelHealthAndVerdictSurviveRestart(t *testing.T) {
 	if _, err := c1.ensureGuest(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	c1.channels.recordSuccess(channelTabMulti, now)
+	c1.channels.recordSuccess(channelTabMulti, now, "")
 	c1.channels.recordEmpty(channelVideoModelV5, now)
 	c1.recordLocalVerdict(true)
 	if err := c1.flushIdentityState(context.Background()); err != nil {
@@ -316,8 +316,8 @@ func TestProbeChannelOrderMatchesRealChainHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := c.probeChannelOrder()
-	want := []string{channelVideoModelV5, channelPlayerV1, channelTabMulti}
+	got := c.probeChannelOrder(registrationLegacyCatalog)
+	want := []string{channelPlayer, channelPlayerV1, channelTabMulti}
 	if len(got) != len(want) {
 		t.Fatalf("probe order = %v, want %v", got, want)
 	}

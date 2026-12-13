@@ -16,7 +16,7 @@ type SigningModeProbe struct {
 	OK            bool   `json:"ok"`
 	LatencyMs     int64  `json:"latencyMs"`
 	MaxDefinition string `json:"maxDefinition,omitempty"` // 如 "1080P"；失败时为空
-	ErrorKind     string `json:"errorKind,omitempty"`     // empty / timeout / unreachable / error
+	ErrorKind     string `json:"errorKind,omitempty"`     // empty / identity / timeout / unreachable / error
 }
 
 // ProbeSigningMode 快速检测一种计算方式「现在能不能取到流」：
@@ -27,15 +27,20 @@ type SigningModeProbe struct {
 //
 //   - 本地：在统一身份上顺序单发真实链头部三条关键通道
 //     （v5/playerV1/tabMulti，持久首选置前），任一出模型即
-//     可用，预算 25 秒封顶（与真实本地尝试 20 秒同量级）。测到可用记
-//     「可用」判定；测不到不下「不可用」结论（可能只是试用期/通
-//     道轮换），只触发后台顺序复核去定判定。
-//   - unidbg：临时把生效方式切到 unidbg 跑一遍取址链（传输层重
-//     签），测完恢复，预算 45 秒。
+//     可用，预算 15 秒封顶。测到可用记「可用」判定；测不到不下
+//     「不可用」结论（可能只是试用期/通道轮换），也不触发后台复
+//     核——检测期间后台整链复核与 unidbg 检测并发打同一身份，只
+//     会把身份打空、让三种方式一起假阴性（2026-12-13 用户实报检
+//     测全行一直转圈）；判定由真实播放失败路径的复核维护。
+//   - unidbg：临时把生效方式切到 unidbg，只顺序单发头部三条关
+//     键通道（传输层重签），测完恢复，预算 20 秒。旧实现跑完整
+//     七通道链，每通道还要先打一发签名服务，死时段单行就能转
+//     45 秒。
 //   - frida：走远程真机通道（tab GET 全灭后有服务签名的 POST 播
-//     放路由兜底），预算 45 秒。
+//     放路由兜底），预算 20 秒。
 //
-// 检测不改锚点、不触发策略层的自动切换。
+// 三种方式顺序测完最坏约 55 秒、逐行出结果；检测不改锚点、不触
+// 发策略层的自动切换。
 func (c *Client) ProbeSigningMode(ctx context.Context, mode string) SigningModeProbe {
 	res := SigningModeProbe{Mode: "local"}
 	var modeID int32 = SigningModeLocal
@@ -45,10 +50,10 @@ func (c *Client) ProbeSigningMode(ctx context.Context, mode string) SigningModeP
 	case "frida":
 		modeID, res.Mode = SigningModeFrida, "frida"
 	}
-	budget := 25 * time.Second
+	budget := 15 * time.Second
 	switch modeID {
 	case SigningModeUnidbg, SigningModeFrida:
-		budget = 45 * time.Second
+		budget = 20 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
@@ -59,18 +64,38 @@ func (c *Client) ProbeSigningMode(ctx context.Context, mode string) SigningModeP
 	case SigningModeFrida:
 		pb, err = c.resolvePlaybackViaRemoteMode(withResignBypass(ctx), probeEpisodeID, SigningModeFrida)
 	case SigningModeUnidbg:
+		// 只探头部三条关键通道（与本地检测同集同序）：生效方式临
+		// 时切到 unidbg 后传输层自动重签，测完恢复。整链七通道在
+		// 死时段逐通道打签名服务+平台，是检测行长时间转圈的主因。
 		old := c.effSignMode.Swap(SigningModeUnidbg)
-		pb, err = c.resolvePlaybackChain(ctx, probeEpisodeID, SigningModeUnidbg, PlaybackOptions{})
+		var p *DeviceProfile
+		p, err = c.playbackIdentity(ctx)
+		if err == nil {
+			for _, name := range c.probeChannelOrder(registrationOf(p)) {
+				m, merr := c.probeOneChannelPlayback(ctx, p, name, probeEpisodeID)
+				if m != nil {
+					pb = m
+					break
+				}
+				if merr != nil {
+					err = merr
+				}
+			}
+		}
 		c.effSignMode.Store(old)
 	default:
 		bypassCtx := withResignBypass(ctx)
 		var p *DeviceProfile
 		p, err = c.playbackIdentity(bypassCtx)
 		if err == nil {
-			for _, name := range c.probeChannelOrder() {
-				if m, _ := c.probeOneChannelPlayback(bypassCtx, p, name, probeEpisodeID); m != nil {
+			for _, name := range c.probeChannelOrder(registrationOf(p)) {
+				m, merr := c.probeOneChannelPlayback(bypassCtx, p, name, probeEpisodeID)
+				if m != nil {
 					pb = m
 					break
+				}
+				if merr != nil {
+					err = merr
 				}
 			}
 		}
@@ -85,16 +110,21 @@ func (c *Client) ProbeSigningMode(ctx context.Context, mode string) SigningModeP
 		return res
 	}
 	res.ErrorKind = probeErrorKind(ctx, modeID, err)
-	if modeID == SigningModeLocal {
-		// 快速实测没取到不等于本地不可用：判定交给后台顺序复核。
-		c.confirmLocalOrFlipAsync()
-	}
+	// 本地快速实测没取到不等于本地不可用，也不触发后台复核：
+	// 复核整链与紧随其后的 unidbg 检测并发打同一身份会互相打空。
+	// 判定由真实播放失败路径触发的复核维护。
 	return res
 }
 
 func probeErrorKind(ctx context.Context, modeID int32, err error) string {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
 		return "timeout"
+	}
+	// 身份被确定拒绝与签名方式无关：本地与 unidbg 共用同一匿名
+	// 身份，换计算方式救不了，必须如实报身份问题、引导手动重置，
+	// 不能误标成「算法不可用」。frida 用服务方身份，不在此列。
+	if modeID != SigningModeFrida && errors.Is(err, ErrDeviceRejected) {
+		return "identity"
 	}
 	if err == nil || errors.Is(err, ErrAnonymousLimited) {
 		return "empty"

@@ -91,7 +91,9 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 			c.noteResolveSuccess(SigningModeUnidbg, episodeID)
 			return playback, err
 		}
-		boxCtx, cancel := context.WithTimeout(ctx, localPlayAttemptTimeout)
+		// 本地重试必须绕过传输层重签：生效方式此刻是 unidbg，不
+		// 绕过的话「本地」请求会被远程签名顶替，测的根本不是本地。
+		boxCtx, cancel := context.WithTimeout(withResignBypass(ctx), localPlayAttemptTimeout)
 		playback, err = c.resolvePlaybackChain(boxCtx, episodeID, SigningModeLocal, opts)
 		cancel()
 		if playback != nil {
@@ -116,20 +118,69 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 		c.noteResolveSuccess(SigningModeLocal, episodeID)
 		return playback, err
 	}
-	// 本地这次没拿到：不在播放路径上做多通道复核（旧实现内联复核，
-	// 死时段转圈一分多钟还不切远程）。记 45 秒临时判定 + 触发后台
-	// 完整复核（确认判定随后覆盖），本次立即切 unidbg 顶上（播放不
-	// 出现失败界面）；远程成功后的本地恢复探测见 noteResolveSuccess。
-	c.recordLocalProvisionalDown()
-	c.confirmLocalOrFlipAsync()
-	playback, err = c.resolvePlaybackChain(ctx, episodeID, SigningModeUnidbg, opts)
-	if playback != nil {
-		c.noteResolveSuccess(SigningModeUnidbg, episodeID)
-		return playback, err
-	} else if err != nil {
+	// 身份被确定拒绝时 unidbg 与本地共用同一匿名身份，换签名救不
+	// 了，再跑一遍远程整链只是给身份加压：直接上抛，由身份守卫
+	// 累计并引导用户手动重置，不误标「本地算法不可用」。
+	if errors.Is(err, ErrDeviceRejected) {
 		return nil, err
 	}
-	return playback, err
+	// 本地这次没拿到：本地重试优先、远程只兜底（2026-12-13 用户
+	// 裁定）。unidbg 与本地共用同一匿名身份，身份限发时远程一样
+	// 空返、只多打一轮整链给身份加压，救不了最常见的失败；它真
+	// 能救的只有本地签名/通道问题。所以先隔几秒重试本地一次
+	// （抖动与短限发大多这步就过），重试仍失败才让 unidbg 顶一
+	// 次。临时判定与生效方式翻转带迟滞：单轮（重试+兜底都走完
+	// 仍算一轮）本地失败远程成功只静默顶上、不翻转不弹窗，连
+	// 续两轮才落临时判定正式切远程——旧实现一次抖动就弹「本地
+	// 计算不可用」、恢复探测探活后又弹「已恢复」，本地其实一直
+	// 没坏（2026-12-13 用户实报误报）。双失败不翻转、不毒化判
+	// 定，只触发后台完整复核（冷却门控）定判定；本地成功清零
+	// 连击（noteResolveSuccess）。不在播放路径上做多通道复核。
+	localErr := err
+	if ctx.Err() != nil {
+		return nil, localErr
+	}
+	if waitErr := sleepContext(ctx, localRetryDelay); waitErr != nil {
+		return nil, localErr
+	}
+	retryCtx, retryCancel := context.WithTimeout(ctx, localPlayAttemptTimeout)
+	playback, err = c.resolvePlaybackChain(retryCtx, episodeID, SigningModeLocal, opts)
+	retryCancel()
+	if playback != nil {
+		c.noteResolveSuccess(SigningModeLocal, episodeID)
+		return playback, err
+	}
+	if errors.Is(err, ErrDeviceRejected) {
+		return nil, err
+	}
+	localErr = err
+	if ctx.Err() != nil {
+		return nil, localErr
+	}
+	// 传输层重签按生效方式判定：远程兜底期间临时切生效方式。
+	oldEff := c.effSignMode.Swap(SigningModeUnidbg)
+	playback, err = c.resolvePlaybackChain(ctx, episodeID, SigningModeUnidbg, opts)
+	if playback != nil {
+		if c.localFailCount.Add(1) >= 2 {
+			c.recordLocalProvisionalDown()
+			c.confirmLocalOrFlipAsync()
+		} else {
+			c.effSignMode.Store(oldEff)
+			// 试用期身份本地空返是常态：后台复核间隔复探等它养过
+			// 试用期记可用判定，这条不算抖动误报，照常触发。
+			if age := c.playbackIdentityAge(); age >= 0 && age < c.probationWindow {
+				c.confirmLocalOrFlipAsync()
+			}
+		}
+		c.noteResolveSuccess(SigningModeUnidbg, episodeID)
+		return playback, err
+	}
+	c.effSignMode.Store(oldEff)
+	c.confirmLocalOrFlipAsync()
+	if err != nil {
+		return nil, err
+	}
+	return nil, localErr
 }
 
 // resolvePlaybackChain 按给定计算方式跑一遍完整取址链：远程方式先行
@@ -162,68 +213,59 @@ func (c *Client) resolvePlaybackChain(ctx context.Context, episodeID string, mod
 	// 可能是此刻唯一发放的。补试只发生在整轮已失败时，成功路径
 	// 零额外请求。
 	plan := c.channels.plan(c.clock())
-	// 2026-11-20 实测：平台逐通道开关播放发放——v5 全天空返的
-	// 时段里 tab 多集仍在发放（满院亲戚/少夫人3/冒名入仕等均经
-	// 此通道拿到 5 档模型）。故 tab 多集紧随 v5，不再排在已退役
-	// 的 player/multi 之后白等。
-	head := []identityChannel{
-		{channelVideoModelV5, c.resolvePlaybackViaVideoModelV5},
-		{channelPlayerV1, c.resolvePlaybackViaPlayerV1},
-		{channelTabMulti, c.resolvePlaybackViaTabMulti},
-	}
-	if plan.preferred == channelTabMulti {
-		head[0], head[1], head[2] = head[2], head[0], head[1]
-	}
-	multi := []identityChannel{
-		{channelMultiV2, c.resolvePlaybackViaMultiPlayerV2},
-		{channelMulti, c.resolvePlaybackViaMultiPlayer},
-	}
-	if plan.preferred == channelMulti {
-		multi[0], multi[1] = multi[1], multi[0]
-	}
 	// 统一身份只取一次；取不到时身份通道整段跳过，player/tab
 	// 自行取身份的通道照常尝试（与旧链行为一致）。
 	pb, pbErr := c.playbackIdentity(ctx)
+	// 链序按注册形状定（见 resolveChainOrder）：目录形状身份
+	// 一致形状通道置前、videoModelV5 降尾部；首选通道（最近
+	// 成功）对所有通道生效置前。
+	c.channels.dropPersonaPreferred(registrationOf(pb))
+	order := resolveChainOrder(registrationOf(pb), plan.preferred, plan.preferredConfig, c.configPlaybackPath(), opts.ForDownload)
+	attempts := map[string]func() (*model.Playback, error){
+		channelVideoModelV5: func() (*model.Playback, error) {
+			if pbErr != nil {
+				return nil, nil
+			}
+			return c.resolvePlaybackViaVideoModelV5(ctx, pb, episodeID)
+		},
+		channelPlayerV1: func() (*model.Playback, error) {
+			if pbErr != nil {
+				return nil, nil
+			}
+			return c.resolvePlaybackViaPlayerV1(ctx, pb, episodeID)
+		},
+		channelTabMulti: func() (*model.Playback, error) {
+			if pbErr != nil {
+				return nil, nil
+			}
+			return c.resolvePlaybackViaTabMulti(ctx, pb, episodeID)
+		},
+		channelPlayer: func() (*model.Playback, error) {
+			return c.resolvePlaybackViaPlayer(ctx, episodeID)
+		},
+		channelMultiV2: func() (*model.Playback, error) {
+			if pbErr != nil {
+				return nil, nil
+			}
+			return c.resolvePlaybackViaMultiPlayerV2(ctx, pb, episodeID)
+		},
+		channelMulti: func() (*model.Playback, error) {
+			if pbErr != nil {
+				return nil, nil
+			}
+			return c.resolvePlaybackViaMultiPlayer(ctx, pb, episodeID)
+		},
+		channelTab: func() (*model.Playback, error) {
+			return c.resolvePlaybackViaTab(ctx, episodeID)
+		},
+	}
 	type chainAttempt struct {
 		name string
 		fn   func() (*model.Playback, error)
 	}
-	var chain []chainAttempt
-	for _, ch := range head {
-		ch := ch
-		chain = append(chain, chainAttempt{ch.name, func() (*model.Playback, error) {
-			if pbErr != nil {
-				return nil, nil
-			}
-			return ch.fn(ctx, pb, episodeID)
-		}})
-	}
-	chain = append(chain, chainAttempt{channelPlayer, func() (*model.Playback, error) {
-		return c.resolvePlaybackViaPlayer(ctx, episodeID)
-	}})
-	for _, ch := range multi {
-		ch := ch
-		chain = append(chain, chainAttempt{ch.name, func() (*model.Playback, error) {
-			if pbErr != nil {
-				return nil, nil
-			}
-			return ch.fn(ctx, pb, episodeID)
-		}})
-	}
-	chain = append(chain, chainAttempt{channelTab, func() (*model.Playback, error) {
-		return c.resolvePlaybackViaTab(ctx, episodeID)
-	}})
-	// 下载取址：与注册形状一致的 player 通道提至链首（见
-	// PlaybackOptions.ForDownload）。健康计划照常生效——player 在
-	// down 窗口内时本轮跳过、整轮无模型时补试，不为下载硬打已知
-	// 空发放的通道；其余通道相对顺序不变，发放相位翻转时仍有兜底。
-	if opts.ForDownload {
-		for i, a := range chain {
-			if a.name == channelPlayer && i > 0 {
-				chain = append([]chainAttempt{a}, append(chain[:i:i], chain[i+1:]...)...)
-				break
-			}
-		}
+	chain := make([]chainAttempt, 0, len(order))
+	for _, name := range order {
+		chain = append(chain, chainAttempt{name, attempts[name]})
 	}
 	attempted := map[string]bool{}
 	var lastErr error
@@ -263,11 +305,90 @@ func (c *Client) resolvePlaybackChain(ctx context.Context, episodeID string, mod
 	return nil, ErrAnonymousLimited
 }
 
-// identityChannel 是走统一身份的一条取址通道：健康记账用的通道名与
-// 通道实现。
-type identityChannel struct {
-	name string
-	fn   func(context.Context, *DeviceProfile, string) (*model.Playback, error)
+// registrationOf 返回身份的注册形状（无身份/无状态时为空）。
+func registrationOf(p *DeviceProfile) string {
+	if p == nil || p.State == nil {
+		return ""
+	}
+	return p.State.Registration
+}
+
+// catalogShapeRegistration 报告注册形状是否为目录形状（当前全部
+// 注册路径都是目录形状；空值按目录形状处理，与 ensureIdentityState
+// 的补标记口径一致）。unified-enriched 是已废弃的富形状存量。
+func catalogShapeRegistration(registration string) bool {
+	return registration != registrationUnifiedEnriched
+}
+
+// resolveChainOrder 定一轮取址的通道顺序。状态机（动态，逐轮
+// 按快照计算；成功/失败的记录见 channel_health.go）：
+//
+//  1. 有效首选（最近成功通道）排最前面，压过 AB 配置、注册
+//     形状序与下载 player 置前——成功的一定排最前。首选在
+//     每次成功时立即记录并持久化，跨重启、跨播放/下载/检测
+//     共用同一首选。
+//  2. 例外一：AB 配置在首选记录之后变化（configPath 与
+//     preferredConfig 均非空且不同）时，AB 置前重新生效一轮；
+//     该轮成功者按新配置重新记录首选，之后恢复首选最前。
+//     首选记录时无配置（preferredConfig 空，含旧档案存量）不
+//     视为配置变化，首选保持最前，下一次成功补记配置。
+//  3. 例外二：目录形状身份的首选是 videoModelV5（统一前存量，
+//     画像不一致）时首选无效，绝不置前；调用方先
+//     dropPersonaPreferred 清除，下一次成功重新记录。
+//  4. 无有效首选时：AB 配置播放路径置前（V1 → playerV1，
+//     V2 · dr_scene → multiV2）；配置缺失落注册形状序（目录
+//     形状一致通道在前、videoModelV5 殿后；富形状存量经典序
+//     v5 在前）；下载取址在此层把 player 置前。
+//
+// 首选空发放时 recordEmpty 立即撤销首选并标 down 45 秒：本轮
+// 链按快照继续向下、新成功者接任；下一轮无首选落到 AB/形状
+// 序，不留死首选。down 通道常规位置跳过、整轮全灭补试一次，
+// 首选已撤销故不会被跳过逻辑误伤或同轮重复试。
+func resolveChainOrder(registration, preferred, preferredConfig, configPath string, forDownload bool) []string {
+	var order []string
+	if catalogShapeRegistration(registration) {
+		order = []string{channelPlayer, channelPlayerV1, channelTabMulti, channelMultiV2, channelMulti, channelTab, channelVideoModelV5}
+	} else {
+		order = []string{channelVideoModelV5, channelPlayerV1, channelTabMulti, channelPlayer, channelMultiV2, channelMulti, channelTab}
+	}
+	moveFront := func(name string) {
+		for i, n := range order {
+			if n == name && i > 0 {
+				order = append([]string{name}, append(order[:i:i], order[i+1:]...)...)
+				return
+			}
+		}
+	}
+	configFront := func() {
+		switch configPath {
+		case "V1":
+			moveFront(channelPlayerV1)
+		case "V2 · dr_scene":
+			moveFront(channelMultiV2)
+		}
+	}
+	preferredValid := preferred != "" &&
+		!(catalogShapeRegistration(registration) && preferred == channelVideoModelV5)
+	if preferredValid {
+		known := false
+		for _, n := range order {
+			if n == preferred {
+				known = true
+				break
+			}
+		}
+		preferredValid = known
+	}
+	configChanged := configPath != "" && preferredConfig != "" && configPath != preferredConfig
+	if preferredValid && !configChanged {
+		moveFront(preferred)
+		return order
+	}
+	if forDownload {
+		moveFront(channelPlayer)
+	}
+	configFront()
+	return order
 }
 
 // attemptPlaybackChannel 执行一次通道尝试并把结果记进通道健康跟踪。
@@ -288,7 +409,7 @@ func (c *Client) tryPlaybackChannel(ctx context.Context, plan chainPlan, name st
 
 // videoModelV5Hosts 是稀疏变体通道的主机轮换序：B 主机为该实现
 // 的默认首选，hl/lf 为同池备选，C 主机为另一实证来源用过的主机，
-// 殿后。空响应/传输错误换下一台，业务码错误不换（与主机无关）。
+// 殿后。只对传输错误换下一台，空发放/业务码错误不换（与主机无关）。
 var videoModelV5Hosts = []string{
 	"https://api5-normal-sinfonlineb.fqnovel.com",
 	"https://api5-normal-hl.fqnovel.com",
@@ -374,6 +495,13 @@ func (c *Client) videoModelV5Attempt(ctx context.Context, p *DeviceProfile, epis
 	for _, host := range c.videoModelV5HostsForClient() {
 		raw, _, err := c.doRaw(ctx, "POST", host+protocol.PathPlayback+"?"+rawQuery, h, body)
 		if err != nil {
+			// 只对传输错误轮换主机：空发放（ErrAnonymousLimited）
+			// 与业务码/HTTP 错误与主机无关，换主机只会把同一
+			// 画像请求再打三遍（目录身份每集 4 发错画像空返
+			// 的来源，2026-12-13 实报）。
+			if !errors.Is(err, ErrTransport) {
+				return nil, err
+			}
 			lastErr = err
 			continue
 		}

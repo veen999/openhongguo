@@ -1,10 +1,30 @@
 package sdk
 
 import (
+	"context"
 	"testing"
 
 	"github.com/beilunyang/openhongguo/sdk/model"
 )
+
+// 身份被确定拒绝必须报 identity（本地/unidbg 共用同一身份，换
+// 计算方式救不了），不能误标算法/远程服务问题；frida 用服务方
+// 身份，其硬错误仍归远程服务。
+func TestProbeErrorKindIdentity(t *testing.T) {
+	ctx := context.Background()
+	if got := probeErrorKind(ctx, SigningModeLocal, ErrDeviceRejected); got != "identity" {
+		t.Fatalf("local device rejected: got %q, want identity", got)
+	}
+	if got := probeErrorKind(ctx, SigningModeUnidbg, ErrDeviceRejected); got != "identity" {
+		t.Fatalf("unidbg device rejected: got %q, want identity", got)
+	}
+	if got := probeErrorKind(ctx, SigningModeFrida, ErrDeviceRejected); got != "unreachable" {
+		t.Fatalf("frida device rejected: got %q, want unreachable", got)
+	}
+	if got := probeErrorKind(ctx, SigningModeLocal, ErrAnonymousLimited); got != "empty" {
+		t.Fatalf("local empty: got %q, want empty", got)
+	}
+}
 
 // 竖屏 1080×1920 在接口里标作 "1080p"：标签必须取短边，
 // 不能按高度报成 1920P（用户报障 2026-11-25）。

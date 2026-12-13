@@ -26,6 +26,14 @@ type policyFake struct {
 	// recoverAt（UnixNano）非 0 时，本地通道在该时刻后开始发模型，
 	// 模拟试用期结束、通道随身份存活恢复。
 	recoverAt atomic.Int64
+	// localMultiHits / remoteMultiHits 计数 multi_video_model/v1
+	// 路径上本地签名与远程重签（medusa="m"）的请求数，供回退
+	// 顺序断言（本地重试优先、远程只兜底）。
+	localMultiHits  atomic.Int64
+	remoteMultiHits atomic.Int64
+	// serveLocalAfterHits > 0 时，本地 multi 请求计数超过该值后
+	// 开始发模型，模拟本地首轮失败、重试轮恢复。
+	serveLocalAfterHits atomic.Int64
 }
 
 // disableProbation 关掉试用期复探（默认目标年龄设为负值 = 身份永
@@ -60,7 +68,13 @@ func (f *policyFake) handler(req *Request) (*Response, error) {
 				medusa = v
 			}
 		}
-		if f.serveV5.Load() || medusa == "m" || (f.recoverAt.Load() != 0 && time.Now().UnixNano() > f.recoverAt.Load()) {
+		localServe := f.serveV5.Load()
+		if medusa == "m" {
+			f.remoteMultiHits.Add(1)
+		} else if hits := f.localMultiHits.Add(1); f.serveLocalAfterHits.Load() > 0 && hits > f.serveLocalAfterHits.Load() {
+			localServe = true
+		}
+		if localServe || medusa == "m" || (f.recoverAt.Load() != 0 && time.Now().UnixNano() > f.recoverAt.Load()) {
 			raw, err := os.ReadFile(filepath.Join("..", "testdata", "protocol", "drm-playback.json"))
 			if err != nil {
 				return nil, err
@@ -76,6 +90,10 @@ func (f *policyFake) handler(req *Request) (*Response, error) {
 
 func policyTestClient(t *testing.T, fake *policyFake) *Client {
 	t.Helper()
+	// 本地重试等待在测试里清零，顺序断言不靠真实延时。
+	oldDelay := localRetryDelay
+	localRetryDelay = 0
+	t.Cleanup(func() { localRetryDelay = oldDelay })
 	prof, err := NewAnonymousDeviceProfile(nil, time.Now)
 	if err != nil {
 		t.Fatal(err)
@@ -99,14 +117,51 @@ func TestPolicyAutoSwitchOnFirstLocalFailure(t *testing.T) {
 	c.SetSigningMode("local")
 	ctx := context.Background()
 
-	// 案二（一次直达）：本地第一次失败即在同一次取址内切换并重试，
-	// 调用方直接拿到远程结果，不感知失败。
+	// 本地重试优先、远程只兜底（2026-12-13 用户裁定）+ 迟滞：
+	// 本地首轮失败先重试本地一次，仍失败才由 unidbg 兜底；单轮
+	// 失败远程成功不翻转不弹窗，连续第二轮才正式切远程。
 	pb, err := c.ResolvePlayback(ctx, policyEpisodeID, PlaybackOptions{})
 	if pb == nil {
-		t.Fatalf("first resolve should auto-switch to unidbg in-call and succeed, err = %v", err)
+		t.Fatalf("first resolve should succeed via unidbg fallback, err = %v", err)
+	}
+	if got := fake.localMultiHits.Load(); got < 4 {
+		t.Fatalf("local multi hits = %d, want >= 4 (initial pass + retry pass before remote)", got)
+	}
+	if got := fake.remoteMultiHits.Load(); got != 1 {
+		t.Fatalf("remote multi hits = %d, want 1 (fallback only)", got)
+	}
+	if got := c.EffectiveSigningMode(); got != "local" {
+		t.Fatalf("after first failure effective = %q, want local (hysteresis)", got)
+	}
+	pb, err = c.ResolvePlayback(ctx, policyEpisodeID, PlaybackOptions{})
+	if pb == nil {
+		t.Fatalf("second resolve should succeed via unidbg, err = %v", err)
 	}
 	if got := c.EffectiveSigningMode(); got != "unidbg" {
-		t.Fatalf("after first failure effective = %q, want unidbg", got)
+		t.Fatalf("after second consecutive failure effective = %q, want unidbg", got)
+	}
+}
+
+func TestPolicyLocalRetrySucceedsWithoutRemote(t *testing.T) {
+	disableProbation(t)
+	fake := &policyFake{}
+	// 本地首轮两条 multi 通道空返、重试轮恢复发放。
+	fake.serveLocalAfterHits.Store(2)
+	c := policyTestClient(t, fake)
+	c.SetSigningMode("local")
+
+	pb, err := c.ResolvePlayback(context.Background(), policyEpisodeID, PlaybackOptions{})
+	if pb == nil {
+		t.Fatalf("resolve should succeed on local retry, err = %v", err)
+	}
+	if got := fake.remoteMultiHits.Load(); got != 0 {
+		t.Fatalf("remote multi hits = %d, want 0 (local retry recovered first)", got)
+	}
+	if got := c.EffectiveSigningMode(); got != "local" {
+		t.Fatalf("effective = %q, want local", got)
+	}
+	if got := c.localFailCount.Load(); got != 0 {
+		t.Fatalf("failure count = %d, want 0 after local retry success", got)
 	}
 }
 
@@ -116,9 +171,11 @@ func TestPolicyProbeSwitchesBackToLocal(t *testing.T) {
 	c := policyTestClient(t, fake)
 	c.SetSigningMode("local")
 	ctx := context.Background()
-	// 先触发自动切换到 unidbg（同上，一次直达）。
-	if pb, _ := c.ResolvePlayback(ctx, policyEpisodeID, PlaybackOptions{}); pb == nil {
-		t.Fatal("setup: expected auto-switch resolve to succeed via unidbg")
+	// 先触发自动切换到 unidbg（迟滞：连续两轮本地失败才翻转）。
+	for i := 0; i < 2; i++ {
+		if pb, _ := c.ResolvePlayback(ctx, policyEpisodeID, PlaybackOptions{}); pb == nil {
+			t.Fatal("setup: expected auto-switch resolve to succeed via unidbg")
+		}
 	}
 	if got := c.EffectiveSigningMode(); got != "unidbg" {
 		t.Fatalf("setup: effective = %q, want unidbg", got)
@@ -242,6 +299,9 @@ func TestPolicyProbationRecoversViaBackgroundConfirm(t *testing.T) {
 	probationTargetAge = 4 * time.Second
 	probationReprobeInterval = 1 * time.Second
 	t.Cleanup(func() { probationTargetAge, probationReprobeInterval = oldT, oldI })
+	oldDelay := localRetryDelay
+	localRetryDelay = 0
+	t.Cleanup(func() { localRetryDelay = oldDelay })
 
 	fake := &policyFake{}
 	fake.recoverAt.Store(time.Now().Add(2500 * time.Millisecond).UnixNano())

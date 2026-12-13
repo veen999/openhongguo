@@ -128,18 +128,18 @@ func TestResolveChainRetriesSkippedChannel(t *testing.T) {
 	}
 }
 
-// TestFullProbeChannelOrderTailAfterHead 后台复核顺序：头部
-// 三条在前，尾部 player/multiV2/multi/tab 随后；快速检测的
-// 头部顺序不变。
+// TestFullProbeChannelOrderTailAfterHead 后台复核顺序与真实取址
+// 链完全同序：目录形状身份一致形状通道在前、videoModelV5 殿后；
+// 快速检测头部是全序前三条。
 func TestFullProbeChannelOrderTailAfterHead(t *testing.T) {
 	c := healthTestClient()
-	head := c.probeChannelOrder()
+	head := c.probeChannelOrder(registrationCatalog)
 	if len(head) != 3 {
 		t.Fatalf("head order = %v, want 3 channels", head)
 	}
-	full := c.fullProbeChannelOrder()
-	want := []string{channelVideoModelV5, channelPlayerV1, channelTabMulti,
-		channelPlayer, channelMultiV2, channelMulti, channelTab}
+	full := c.fullProbeChannelOrder(registrationCatalog)
+	want := []string{channelPlayer, channelPlayerV1, channelTabMulti,
+		channelMultiV2, channelMulti, channelTab, channelVideoModelV5}
 	if len(full) != len(want) {
 		t.Fatalf("full order = %v, want %v", full, want)
 	}
@@ -148,10 +148,15 @@ func TestFullProbeChannelOrderTailAfterHead(t *testing.T) {
 			t.Fatalf("full order = %v, want %v", full, want)
 		}
 	}
-	// 首选置前只影响头部，尾部顺序稳定。
-	c.channels.recordSuccess(channelTabMulti, healthT0)
-	full = c.fullProbeChannelOrder()
-	if full[0] != channelTabMulti || full[3] != channelPlayer || full[6] != channelTab {
+	for i := range head {
+		if head[i] != full[i] {
+			t.Fatalf("head %v is not full prefix %v", head, full)
+		}
+	}
+	// 首选置前对所有通道生效，其余相对顺序稳定、v5 仍殿后。
+	c.channels.recordSuccess(channelTabMulti, healthT0, "")
+	full = c.fullProbeChannelOrder(registrationCatalog)
+	if full[0] != channelTabMulti || full[6] != channelVideoModelV5 {
 		t.Fatalf("full order with preferred tabmulti = %v", full)
 	}
 }

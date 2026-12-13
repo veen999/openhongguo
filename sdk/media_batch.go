@@ -98,7 +98,7 @@ func (c *Client) ResolvePlaybackBatchWithOptions(ctx context.Context, ids []stri
 					// 记 down，后续块与后续调用不再白试。
 					c.channels.recordEmpty(channelV5Batch, c.clock())
 				} else {
-					c.channels.recordSuccess(channelV5Batch, c.clock())
+					c.channels.recordSuccess(channelV5Batch, c.clock(), c.configPlaybackPath())
 				}
 				for id, pb := range got {
 					playbacks[id] = pb

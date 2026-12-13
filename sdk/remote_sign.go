@@ -137,7 +137,8 @@ func (c *Client) SetSigningModeAuto(mode string) {
 // 与通道健康随统一身份持久化，冷启动直接复用，不做启动探测。
 // 播放路径只读判定：判定「不可用」且未过期 → 本次直接走 unidbg，
 // 本地零等待；判定「可用」→ 本地全链；判定未知 → 本地限时一试，
-// 失败立即用 unidbg 顶上并触发后台复核，绝不在播放路径上等复核。
+// 失败先隔几秒重试本地一次、仍失败才 unidbg 兜底并触发后台复
+// 核，绝不在播放路径上等复核。
 // 用户规则（2026-11-23）「先探测完本地多个通道、都不可用再换远程」
 // 不变，只是复核搬到后台：只有完整复核（或链路级检测）能下「确认
 // 不可用」判定（有效期 180 秒）；播放单次失败只记 45 秒的临时判
@@ -153,6 +154,11 @@ const (
 	localProvisionalDownTTL = 45 * time.Second
 	localPlayAttemptTimeout = 20 * time.Second
 )
+
+// localRetryDelay 是本地取址失败后重试本地前的等待：抖动与短限
+// 发窗口大多几秒内过去，隔一拍再试比立刻换远程（同身份）更省
+// 请求。变量而非常量供测试缩短。
+var localRetryDelay = 3 * time.Second
 
 // localVerdictFresh 返回当前判定与它是否仍在有效期内。
 func (c *Client) localVerdictFresh() (int32, bool) {
@@ -233,13 +239,13 @@ var (
 )
 
 // probeLocalChannels 在单身份上顺序单发完整取址链通道
-// （头部 v5/playerV1/tabMulti，持久首选置前；头部全灭再补探
-// 尾部 player/multiV2/multi/tab），任一拿到模型即本地可用。
+// （与真实取址链完全同序：AB 配置播放路径置前、注册形状序、
+// 健康首选置前），任一拿到模型即本地可用。
 // 顺序单发是实测最可靠的确认方式：并发齐射本身会把身份打空。
 // 这是后台复核/恢复路径：下「本地不可用」结论前必须整链探完，
 // 只探头部会把尾部独活的时段误判为本地全灭、长期切远程。
 func (c *Client) probeLocalChannels(ctx context.Context, p *DeviceProfile, episodeID string) bool {
-	for _, name := range c.fullProbeChannelOrder() {
+	for _, name := range c.fullProbeChannelOrder(registrationOf(p)) {
 		if c.probeOneChannel(ctx, p, name, episodeID) {
 			return true
 		}
@@ -288,9 +294,11 @@ func (c *Client) localChannelsAlive(ctx context.Context, episodeID string) bool 
 }
 
 // localProbeCooldown 限制后台本地探测频率：判定已持久化，远程
-// 期间每集成功都扫一遍本地只会给身份加压。用户亲手确认本地
-// 时 force 绕过冷却。
-const localProbeCooldown = 2 * time.Minute
+// 期间每集成功都扫一遍本地只会给身份加压；长播进入限发时段后
+// 后台整链复核本身就是压力源，冷却拉长到 5 分钟让身份喘息，
+// 恢复探测晚几分钟切回本地无实际损失。用户亲手确认本地时
+// force 绕过冷却。
+const localProbeCooldown = 5 * time.Minute
 
 // launchLocalProbe 是后台本地探测的统一入口（单飞 + 排队重跑）：
 // confirm=true 跑顺序复核并记录确认判定；confirm=false 是远程期间
@@ -399,7 +407,11 @@ func (c *Client) noteResolveSuccess(mode int32, episodeID string) {
 		c.recordLocalVerdict(true)
 		return
 	}
-	c.probeLocalAsync(episodeID)
+	// 只有生效方式真的在远程（已翻转）才需要恢复探测；单次抖动
+	// 远程静默顶上、生效仍是本地时探活纯属给身份加压。
+	if c.effectiveSigningMode() != SigningModeLocal {
+		c.probeLocalAsync(episodeID)
+	}
 }
 
 // probeLocalAsync 远程生效期间后台复探本地是否恢复：同一统一

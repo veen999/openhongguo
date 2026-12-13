@@ -56,6 +56,10 @@ type channelHealth struct {
 	mu        sync.Mutex
 	states    map[string]*channelState
 	preferred string
+	// preferredConfig 是记录首选时的 AB 配置播放路径标签；
+	// 配置在此后变化时，AB 置前重新生效一轮（见 resolveChainOrder）。
+	// 空 = 无配置时记录或旧档案存量。
+	preferredConfig string
 }
 
 func (h *channelHealth) stateLocked(name string) *channelState {
@@ -71,24 +75,59 @@ func (h *channelHealth) stateLocked(name string) *channelState {
 }
 
 // recordSuccess 记一次通道发放成功（拿到模型，随 ErrDRMProtected
-// 返回的也算）：清掉 down 状态，并把该通道设为首选。
-func (h *channelHealth) recordSuccess(name string, now time.Time) {
+// 返回的也算）：清掉 down 状态，并立即把该通道设为首选——下
+// 一轮取址它排最前面（成功的一定排最前）。configPath 是记录
+// 时刻的 AB 配置播放路径，用于识别配置后续变化。批量通道
+// （v5batch）不在单集链内，只清 down、不抢首选。并发成功由
+// mu 串行化，最后成功者胜。
+func (h *channelHealth) recordSuccess(name string, now time.Time, configPath string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	st := h.stateLocked(name)
 	st.lastSuccess = now
 	st.downUntil = time.Time{}
 	st.consecEmpty = 0
-	h.preferred = name
+	for _, n := range resolveChannelOrder {
+		if n == name {
+			h.preferred = name
+			h.preferredConfig = configPath
+			break
+		}
+	}
 }
 
 // recordEmpty 记一次空发放：通道标 down channelDownDuration。
+// 若空发放的正是首选，立即撤销首选（动态降级）：本轮链继续
+// 向下走、新成功者接任首选；不留死首选跨集占链首。down 只
+// 影响常规位置跳过，整轮全灭时补试仍会试它一次。
 func (h *channelHealth) recordEmpty(name string, now time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	st := h.stateLocked(name)
 	st.consecEmpty++
 	st.downUntil = now.Add(channelDownDuration)
+	if h.preferred == name {
+		h.preferred = ""
+		h.preferredConfig = ""
+	}
+}
+
+// dropPersonaPreferred 撤销画像不一致的存量首选：目录形状身份
+// 的首选若是 videoModelV5（统一前记录），它硬编码 Redmi 画像、
+// 对目录身份长期空返，绝不置前；直接清除，等下一次成功重新
+// 记录。返回是否清除。
+func (h *channelHealth) dropPersonaPreferred(registration string) bool {
+	if !catalogShapeRegistration(registration) {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.preferred != channelVideoModelV5 {
+		return false
+	}
+	h.preferred = ""
+	h.preferredConfig = ""
+	return true
 }
 
 // reset 清空健康表（用户手动重置身份时调用）。
@@ -97,13 +136,15 @@ func (h *channelHealth) reset() {
 	defer h.mu.Unlock()
 	h.states = nil
 	h.preferred = ""
+	h.preferredConfig = ""
 }
 
 // restore 从持久化状态恢复健康表。
-func (h *channelHealth) restore(preferred string, states map[string]ChannelHealthState) {
+func (h *channelHealth) restore(preferred, preferredConfig string, states map[string]ChannelHealthState) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.preferred = preferred
+	h.preferredConfig = preferredConfig
 	h.states = make(map[string]*channelState, len(states))
 	for name, st := range states {
 		copied := &channelState{consecEmpty: st.ConsecEmpty}
@@ -118,7 +159,7 @@ func (h *channelHealth) restore(preferred string, states map[string]ChannelHealt
 }
 
 // snapshot 导出可持久化的健康状态。
-func (h *channelHealth) snapshot() (string, map[string]ChannelHealthState) {
+func (h *channelHealth) snapshot() (string, string, map[string]ChannelHealthState) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := make(map[string]ChannelHealthState, len(h.states))
@@ -132,14 +173,14 @@ func (h *channelHealth) snapshot() (string, map[string]ChannelHealthState) {
 		}
 		out[name] = saved
 	}
-	return h.preferred, out
+	return h.preferred, h.preferredConfig, out
 }
 
-// preferredChannel 返回当前首选通道（可能为空）。
-func (h *channelHealth) preferredChannel() string {
+// preferredChannel 返回当前首选通道与其记录时配置（可能为空）。
+func (h *channelHealth) preferredChannel() (string, string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.preferred
+	return h.preferred, h.preferredConfig
 }
 
 // isDown 报告通道当前是否处于 down 窗口内。
@@ -154,9 +195,10 @@ func (h *channelHealth) isDown(name string, now time.Time) bool {
 // 本轮内新记的 down 不改变本轮计划，整轮按同一身份走完既定
 // 路由，不因单通道空返中途换身份或截断。
 type chainPlan struct {
-	down      map[string]bool
-	allDown   bool
-	preferred string
+	down            map[string]bool
+	allDown         bool
+	preferred       string
+	preferredConfig string
 }
 
 // plan 按当前健康状态生成一轮取址计划：首选是最近成功且未 down 的
@@ -184,6 +226,7 @@ func (h *channelHealth) plan(now time.Time) chainPlan {
 		}
 		if known && !p.down[pref] {
 			p.preferred = pref
+			p.preferredConfig = h.preferredConfig
 		}
 	}
 	return p
@@ -248,7 +291,7 @@ func isEmptyIssuanceError(err error) bool {
 // 是否发放无从由这类失败判断，标 down 只会误跳活通道。
 func (c *Client) noteChannelOutcome(ctx context.Context, name string, playback *model.Playback, err error) {
 	if playback != nil {
-		c.channels.recordSuccess(name, c.clock())
+		c.channels.recordSuccess(name, c.clock(), c.configPlaybackPath())
 		c.schedulePersistIdentityState()
 		return
 	}

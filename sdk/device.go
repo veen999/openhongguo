@@ -57,6 +57,9 @@ type IdentityState struct {
 	ManualResetPending bool `json:"manual_reset_pending,omitempty"`
 
 	ChannelPreferred string                        `json:"channel_preferred,omitempty"`
+	// ChannelPreferredConfig 是记录首选时的 AB 配置播放路径；
+	// 配置变化后 AB 置前重新生效一轮。
+	ChannelPreferredConfig string `json:"channel_preferred_config,omitempty"`
 	Channels         map[string]ChannelHealthState `json:"channels,omitempty"`
 	LocalVerdict     int32                         `json:"local_verdict,omitempty"`
 	LocalVerdictAt   int64                         `json:"local_verdict_at,omitempty"`

@@ -153,7 +153,7 @@ func (c *Client) hydrateIdentityStateLocked(p *DeviceProfile) {
 		return
 	}
 	c.identityLoadedKey = key
-	c.channels.restore(p.State.ChannelPreferred, p.State.Channels)
+	c.channels.restore(p.State.ChannelPreferred, p.State.ChannelPreferredConfig, p.State.Channels)
 	c.localVerdict.Store(p.State.LocalVerdict)
 	c.localVerdictAtMs.Store(p.State.LocalVerdictAt)
 	c.localVerdictTTLMs.Store(p.State.LocalVerdictTTL)
@@ -194,8 +194,9 @@ func (c *Client) persistIdentityRuntimeState(ctx context.Context) error {
 		return nil
 	}
 	ensureIdentityState(p, c.clock())
-	preferred, channels := c.channels.snapshot()
+	preferred, preferredConfig, channels := c.channels.snapshot()
 	p.State.ChannelPreferred = preferred
+	p.State.ChannelPreferredConfig = preferredConfig
 	p.State.Channels = channels
 	p.State.LocalVerdict = c.localVerdict.Load()
 	p.State.LocalVerdictAt = c.localVerdictAtMs.Load()

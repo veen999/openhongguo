@@ -13,54 +13,31 @@ import (
 const probeEpisodeID = "7699003626647194649"
 
 // probeChannelOrder 给出顺序探测的关键通道，与真实本地取址
-// 链头部同序同集：videoModelV5 → playerV1 → tabMulti（持久
-// 首选置前）。旧口径只探 v5+tabMulti，目录形状身份靠
-// playerV1 发放时检测假阴性（盒验/手机实报：检测空、实播
-// 正常）。绝不并发齐射——并发多通道探测本身会把新身份打空。
-func (c *Client) probeChannelOrder() []string {
-	order := make([]string, 0, 3)
-	add := func(name string) {
-		if name == "" || len(order) >= 3 {
-			return
-		}
-		for _, existing := range order {
-			if existing == name {
-				return
-			}
-		}
-		order = append(order, name)
+// 链同序同集：取 resolveChainOrder 的前三条（AB 配置播放路径
+// 置前、注册形状序、健康首选置前都与真实链一致）。目录形状
+// 身份头部是 player → playerV1 → tabMulti，videoModelV5 画像
+// 不一致不在头部白打。绝不并发齐射——并发多通道探测本身会把
+// 新身份打空。
+func (c *Client) probeChannelOrder(registration string) []string {
+	c.channels.dropPersonaPreferred(registration)
+	pref, prefConfig := c.channels.preferredChannel()
+	order := resolveChainOrder(registration, pref, prefConfig, c.configPlaybackPath(), false)
+	if len(order) > 3 {
+		order = order[:3]
 	}
-	if pref := c.channels.preferredChannel(); pref == channelVideoModelV5 || pref == channelPlayerV1 || pref == channelTabMulti {
-		add(pref)
-	}
-	add(channelVideoModelV5)
-	add(channelPlayerV1)
-	add(channelTabMulti)
 	return order
 }
 
-// fullProbeChannelOrder 给出后台复核/恢复探测的完整顺序：头部
-// 三条关键通道之后，顺序补探尾部通道 player → multiV2 → multi
-// → tab（与真实取址链同集同序），任一发放即停。只用于后台
-// confirm/recovery（localChannelsAlive）：头部全灭不等于本地
-// 不可用，平台逐通道开关发放，尾部可能是唯一活通道；快速检测
-// （ProbeSigningMode/ProbePlaybackChannels）仍只探头部，不让
-// 用户盯着弹层等完整链。绝不并发齐射。
-func (c *Client) fullProbeChannelOrder() []string {
-	order := c.probeChannelOrder()
-	for _, name := range []string{channelPlayer, channelMultiV2, channelMulti, channelTab} {
-		found := false
-		for _, existing := range order {
-			if existing == name {
-				found = true
-				break
-			}
-		}
-		if !found {
-			order = append(order, name)
-		}
-	}
-	return order
+// fullProbeChannelOrder 给出后台复核/恢复探测的完整顺序：与
+// 真实取址链完全同序（resolveChainOrder 全序），任一发放即停。
+// 只用于后台 confirm/recovery（localChannelsAlive）：头部全灭
+// 不等于本地不可用，平台逐通道开关发放，尾部可能是唯一活
+// 通道；快速检测（ProbeSigningMode/ProbePlaybackChannels）
+// 仍只探头部，不让用户盯着弹层等完整链。绝不并发齐射。
+func (c *Client) fullProbeChannelOrder(registration string) []string {
+	c.channels.dropPersonaPreferred(registration)
+	pref, prefConfig := c.channels.preferredChannel()
+	return resolveChainOrder(registration, pref, prefConfig, c.configPlaybackPath(), false)
 }
 
 // probeOneChannel 在统一身份上顺序单发一条关键通道。
@@ -108,7 +85,7 @@ func (c *Client) ProbePlaybackChannels(ctx context.Context) map[string]bool {
 	}
 	if verdict, fresh := c.localVerdictFresh(); fresh {
 		results := make(map[string]bool, 3)
-		for _, name := range c.probeChannelOrder() {
+		for _, name := range c.probeChannelOrder(registrationOf(p)) {
 			results[name] = verdict == localVerdictAlive && !c.channels.isDown(name, c.clock())
 		}
 		return results
@@ -116,7 +93,7 @@ func (c *Client) ProbePlaybackChannels(ctx context.Context) map[string]bool {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	results := make(map[string]bool, 3)
-	for _, name := range c.probeChannelOrder() {
+	for _, name := range c.probeChannelOrder(registrationOf(p)) {
 		alive := c.probeOneChannel(ctx, p, name, probeEpisodeID)
 		results[name] = alive
 		if alive {

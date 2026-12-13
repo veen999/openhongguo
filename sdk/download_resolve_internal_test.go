@@ -1,8 +1,8 @@
 package sdk
 
-// 下载取址内部测试：ForDownload 时一致形状的 player 通道
-// （/novel/player/video_model/v1/）提至链首，首发命中零浪费；
-// 播放取址链序不变（overlay 头部通道先行）。
+// 下载取址内部测试：目录形状身份播放与下载取址都是一致形状
+// 的 player 通道（/novel/player/video_model/v1/）在链首，首发
+// 命中零浪费；videoModelV5 overlay 降尾部不再每集白打。
 
 import (
 	"context"
@@ -63,9 +63,9 @@ func TestDownloadResolvePlayerChannelFirst(t *testing.T) {
 	}
 }
 
-// TestPlaybackResolveChainOrderUnchanged 播放取址不提 player：
-// 头部 overlay 通道先行，player 仍在经典位置。
-func TestPlaybackResolveChainOrderUnchanged(t *testing.T) {
+// TestPlaybackResolvePlayerFirstCatalog 目录形状身份播放取址
+// player 在链首，一次命中，不先打 overlay 空返。
+func TestPlaybackResolvePlayerFirstCatalog(t *testing.T) {
 	stub := &playerOnlyStubTransport{}
 	c := playerOnlyClient(t, stub)
 	pb, err := c.resolvePlaybackChain(
@@ -77,10 +77,7 @@ func TestPlaybackResolveChainOrderUnchanged(t *testing.T) {
 	}
 	stub.mu.Lock()
 	defer stub.mu.Unlock()
-	if len(stub.paths) < 2 {
-		t.Fatalf("requests = %v, want head channels attempted before player", stub.paths)
-	}
-	if strings.Contains(stub.paths[0], "channel=xiaomi_8662_64") {
-		t.Fatalf("first request = %s, playback chain must not start with player", stub.paths[0])
+	if len(stub.paths) != 1 || !strings.Contains(stub.paths[0], "channel=xiaomi_8662_64") {
+		t.Fatalf("requests = %v, want exactly one player request first", stub.paths)
 	}
 }

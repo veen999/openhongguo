@@ -460,18 +460,15 @@ func assertAnonymousWire(t *testing.T, seen []captured) {
 			}
 		case protocol.PathPlayback:
 			played = true
-			// 稀疏 v5 首选通道：gzip 体 + medusa/khronos/helios/stub，
-			// 查询模板与统一身份画像一致。
-			if hit.Header.Get("Content-Encoding") != "gzip" {
-				t.Fatal("sparse v5 body not gzipped")
-			}
+			// 目录形状身份链首是 player 通道：目录画像呈现
+			// （非 Redmi overlay），签名头齐全。
 			if hit.Header.Get("x-medusa") == "" || hit.Header.Get("x-khronos") == "" ||
 				hit.Header.Get("x-helios") == "" || hit.Header.Get("x-ss-stub") == "" {
-				t.Fatal("sparse v5 signature missing")
+				t.Fatal("player signature missing")
 			}
 			q, _ := url.ParseQuery(hit.RawQuery)
-			if q.Get("device_type") != "25053RT47C" || q.Get("device_id") == "" || q.Get("iid") == "" {
-				t.Fatalf("sparse v5 query = %s", hit.RawQuery)
+			if q.Get("device_type") == "25053RT47C" || q.Get("channel") == "update_64" || q.Get("device_id") == "" || q.Get("iid") == "" {
+				t.Fatalf("player query must carry catalog persona: %s", hit.RawQuery)
 			}
 		case protocol.PathPlaybackMobileV5:
 			played = true
@@ -645,7 +642,7 @@ func TestClearPlaybackReturnsPlayableStream(t *testing.T) {
 		case protocol.PathRegister:
 			_, _ = w.Write(reg)
 		case protocol.PathPlayback:
-			// 现行首选播放通道是稀疏 v5：x-medusa/x-khronos/
+			// 现行链首播放通道是 player：x-medusa/x-khronos/
 			// x-helios + body stub（无 x-argus/x-gorgon）。
 			signed = r.Header.Get("x-medusa") != "" && r.Header.Get("x-khronos") != "" &&
 				r.Header.Get("x-helios") != "" && r.Header.Get("x-ss-stub") != ""

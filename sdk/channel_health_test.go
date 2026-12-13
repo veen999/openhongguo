@@ -61,7 +61,7 @@ func TestChannelHealthDownExpires(t *testing.T) {
 func TestChannelHealthSuccessClearsDownAndPromotes(t *testing.T) {
 	h := &channelHealth{}
 	h.recordEmpty(channelTabMulti, healthT0)
-	h.recordSuccess(channelTabMulti, healthT0.Add(time.Second))
+	h.recordSuccess(channelTabMulti, healthT0.Add(time.Second), "")
 	if h.isDown(channelTabMulti, healthT0.Add(time.Second)) {
 		t.Fatal("success must clear the down state")
 	}
@@ -79,8 +79,8 @@ func TestChannelHealthSuccessClearsDownAndPromotes(t *testing.T) {
 
 func TestChannelHealthPreferredMovesAndDownPreferredHidden(t *testing.T) {
 	h := &channelHealth{}
-	h.recordSuccess(channelTabMulti, healthT0)
-	h.recordSuccess(channelPlayerV1, healthT0.Add(time.Second))
+	h.recordSuccess(channelTabMulti, healthT0, "")
+	h.recordSuccess(channelPlayerV1, healthT0.Add(time.Second), "")
 	if p := h.plan(healthT0.Add(time.Second)); p.preferred != channelPlayerV1 {
 		t.Fatalf("preferred = %q, want latest success %q", p.preferred, channelPlayerV1)
 	}
@@ -134,7 +134,7 @@ func TestChannelHealthBatchChannelIsSeparate(t *testing.T) {
 		t.Fatalf("single-chain plan affected by batch health: %+v", p)
 	}
 	// 批量成功也不得占据单集链的首选位。
-	h.recordSuccess(channelV5Batch, healthT0)
+	h.recordSuccess(channelV5Batch, healthT0, "")
 	if h.isDown(channelV5Batch, healthT0) {
 		t.Fatal("batch success must clear the batch down state")
 	}
@@ -153,7 +153,7 @@ func TestChannelHealthConcurrentUse(t *testing.T) {
 			name := resolveChannelOrder[i%len(resolveChannelOrder)]
 			for j := 0; j < 50; j++ {
 				h.recordEmpty(name, healthT0)
-				h.recordSuccess(name, healthT0)
+				h.recordSuccess(name, healthT0, "")
 				_ = h.plan(healthT0)
 				_ = h.isDown(name, healthT0)
 			}

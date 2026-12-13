@@ -14,8 +14,9 @@ import (
 // ab_result 同名键，缺省回退 native settings）。本文件复刻这条读取
 // 路径中与播放/目录相关的部分：video_tab 总开关、播放路径实验
 // video_player_api_dr_scene、continue_watch 分组与个人化开关。
-// 读到的 dr_scene 开关直接决定 multi V2 通道的场景段（见
-// resolvePlaybackViaMultiPlayerV2），其余键落进快照供界面展示与
+// 读到的播放路径（V1 / V2 · dr_scene）直接决定取址链首通道
+// （见 resolveChainOrder），dr_scene 同时决定 multi V2 通道的
+// 场景段（见 resolvePlaybackViaMultiPlayerV2）；其余键落进快照供界面展示与
 // 变更日志——平台改配置，我方下一次启动即跟随，不再靠人工探针
 // 发现。诚实边界：静默规则变化（端点下线、常量轮换）不带配置信
 // 号，配置面跟随不了那一类，只能靠通道健康探测缩短发现时间。
@@ -143,6 +144,18 @@ func parseDrScene(data map[string]json.RawMessage) bool {
 		}
 	}
 	return false
+}
+
+// configPlaybackPath 返回当前生效 AB 配置的播放路径标签
+// （"V1" / "V2 · dr_scene"）；从未成功拉取配置时为空，取址链
+// 落到注册形状序。快照由启动拉取维护（FetchConfigSnapshot），
+// 播放路径只读不拉。
+func (c *Client) configPlaybackPath() string {
+	snap := c.configSnapshot()
+	if snap == nil || !snap.OK {
+		return ""
+	}
+	return snap.PlaybackPath
 }
 
 // drSceneEnabled 报告当前生效快照是否命中 dr_scene 实验；从未
