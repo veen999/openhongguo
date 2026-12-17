@@ -26,10 +26,20 @@ const (
 	PlaybackVersionCode = "74332"
 	TabVersionName      = "7.3.9.32"
 	TabVersionCode      = "73932"
-	// RegisterHost is where the captured client registers its device
-	// (2026-10-24). UrlConfig.CHINA's log.snssdk.com registers devices the
-	// same way.
+	// RegisterHost is the doc §5 captured registration host
+	// (log5-applog-lq.fqnovel.com), retained unused with the doc
+	// registration builder for rollback/probe comparison: sandbox
+	// probe 2026-12-15 showed a doc-registered identity (lq host,
+	// 74732 header, OAID object) empty on the PLAYER channel
+	// where a TV-registered identity (RegisterHostLF, 74332
+	// header, no OAID) issued at t0, so live registration follows
+	// the TV wire shape on RegisterHostLF. The official
+	// UrlConfig.CHINA host log.snssdk.com is kept below as the
+	// alternate.
 	RegisterHost = "log5-applog-lq.fqnovel.com"
+	// RegisterHostOfficial is the official UrlConfig.CHINA
+	// registration host, kept as the alternate.
+	RegisterHostOfficial = "log.snssdk.com"
 
 	PathDiscover   = "/reading/bookapi/bookmall/tab/v"
 	PathCellChange = "/reading/bookapi/bookmall/cell/change/v"
@@ -152,8 +162,12 @@ const (
 	DefaultRankActivity = "hongguo_actor_fans_ranklist_activity"
 	DefaultRankList     = "hongguo_actor_fans_ranklist"
 	PathRegister        = "/service/2/device_register/"
-	// RegisterHostLF is the registration host the current client
-	// generation uses for playback identities (log5-applog-lf).
+	PathLogSettings     = "/service/2/log_settings/"
+	PathAppAlertCheck   = "/service/2/app_alert_check/"
+	PathAppLog          = "/service/2/app_log/"
+	// RegisterHostLF is the live registration host: the TV wire
+	// shape registers on log5-applog-lf.fqnovel.com (first-install
+	// and manual-reset only; see sdk registerIdentityLocked).
 	RegisterHostLF = "log5-applog-lf.fqnovel.com"
 
 	SearchTabShortPlay = "11"

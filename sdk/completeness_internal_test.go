@@ -138,8 +138,9 @@ func TestFullProbeChannelOrderTailAfterHead(t *testing.T) {
 		t.Fatalf("head order = %v, want 3 channels", head)
 	}
 	full := c.fullProbeChannelOrder(registrationCatalog)
-	want := []string{channelPlayer, channelPlayerV1, channelTabMulti,
-		channelMultiV2, channelMulti, channelTab, channelVideoModelV5}
+	want := []string{channelDocV5, channelPlayer, channelPlayerV1, channelTabMulti, channelMobileSparse,
+		channelLegacyPreload, channelMultiV2, channelMulti, channelTab,
+		channelLegacyDefault, channelLegacyDetail, channelVideoModelV5}
 	if len(full) != len(want) {
 		t.Fatalf("full order = %v, want %v", full, want)
 	}
@@ -156,7 +157,7 @@ func TestFullProbeChannelOrderTailAfterHead(t *testing.T) {
 	// 首选置前对所有通道生效，其余相对顺序稳定、v5 仍殿后。
 	c.channels.recordSuccess(channelTabMulti, healthT0, "")
 	full = c.fullProbeChannelOrder(registrationCatalog)
-	if full[0] != channelTabMulti || full[6] != channelVideoModelV5 {
+	if full[0] != channelTabMulti || full[len(full)-1] != channelVideoModelV5 {
 		t.Fatalf("full order with preferred tabmulti = %v", full)
 	}
 }

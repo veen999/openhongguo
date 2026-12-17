@@ -6,9 +6,9 @@ import (
 	"sync"
 )
 
-// deviceResetter 只记录用户手动重置的代际。自动换身份已按用户
-// 规则彻底移除：任何失败都不会调用 ResetDevice，只有用户在
-// 「我的」明确点击重置时才会注册新身份。
+// deviceResetter 记录身份代际：用户手动重置与自动轮换
+// （2026-12-16 用户批准，见 rotation.go）成功后都加一。猜你
+// 喜欢等会话绑定代际，换身份后旧会话自动作废。
 type deviceResetter struct {
 	mu sync.Mutex
 	// gen 在每次用户手动重置成功后加一。猜你喜欢等会话绑定
@@ -31,13 +31,17 @@ func withNoAutoReset(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noAutoResetKey{}, true)
 }
 
-// ResetDevice 是唯一的主动换身份入口，只能由用户明确触发：
-// 丢弃当前匿名身份并注册一台新的目录形状身份。注册尝试历史保留
-// 在新档案里（自动注册预算不因手动重置清零），但手动重置本身
-// 不受预算/退避阻挡。注册失败时新档案保留
-// ManualResetPending，后续请求可继续完成这一次用户授权的注册，
-// 用户再次点击重置也可立即重试。
+// ResetDevice 是用户手动换身份入口（「我的」明确点击）：
+// 丢弃当前匿名身份并注册一台新的 TV 形状身份。自动轮换走同一
+// 条路径（resetDevice manual=false，见 rotation.go）。注册尝试
+// 历史保留在新档案里，但换身份本身不受预算/退避阻挡。注册失
+// 败时新档案保留 ManualResetPending，后续请求可继续完成这次
+// 注册，用户再次点击重置也可立即重试。
 func (c *Client) ResetDevice(ctx context.Context) error {
+	return c.resetDevice(ctx, true)
+}
+
+func (c *Client) resetDevice(ctx context.Context, manual bool) error {
 	c.resetter.mu.Lock()
 	defer c.resetter.mu.Unlock()
 
@@ -45,6 +49,7 @@ func (c *Client) ResetDevice(ctx context.Context) error {
 	defer c.guestMu.Unlock()
 
 	var preserved *IdentityState
+	var preservedOAID, preservedKlink string
 	if old, err := c.profileStore.Load(ctx); err == nil && old != nil {
 		ensureIdentityState(old, c.clock())
 		preserved = &IdentityState{
@@ -54,7 +59,15 @@ func (c *Client) ResetDevice(ctx context.Context) error {
 			RegistrationAttempts: append([]int64(nil), old.State.RegistrationAttempts...),
 			RegistrationFailures: old.State.RegistrationFailures,
 			RegistrationRetryAt:  old.State.RegistrationRetryAt,
+			// 设备/安装级事实跨换身份保留：apk_first_install_time
+			// 与 OAID 值/query_times 是这台"手机"的属性，官方
+			// 重注册不重置；klink_egdi 随 applog 头出示、注册
+			// 响应带新值时覆盖。
+			ApkFirstInstallTime: old.State.ApkFirstInstallTime,
+			OAIDQueryTimes:      old.State.OAIDQueryTimes,
 		}
+		preservedOAID = old.OAID
+		preservedKlink = old.KlinkEgdi
 	} else if err != nil && !errors.Is(err, ErrProfileNotFound) {
 		return err
 	}
@@ -70,6 +83,10 @@ func (c *Client) ResetDevice(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if preservedOAID != "" {
+		p.OAID = preservedOAID
+	}
+	p.KlinkEgdi = preservedKlink
 	dev := c.newIdentityDevice()
 	p.Device = &dev
 	p.State = preserved
@@ -77,9 +94,27 @@ func (c *Client) ResetDevice(ctx context.Context) error {
 		return err
 	}
 
+	// 自动轮换保留与身份无关的策略状态：通道健康/动态首选
+	// （成功通道最前是跨身份的用户规则，清掉首选等于废掉该
+	// 规则）、本地判定、失败连击迟滞
+	// 与生效方式。手动重置则全部作废（用户明确换身份重来）。
+	var keepPref, keepPrefConfig string
+	var keepChannels map[string]ChannelHealthState
+	var keepVerdict, keepFailCount, keepEff int32
+	var keepVerdictAt, keepVerdictTTL, keepLastProbe int64
+	if !manual {
+		keepPref, keepPrefConfig, keepChannels = c.channels.snapshot(c.clock())
+		keepVerdict = c.localVerdict.Load()
+		keepVerdictAt = c.localVerdictAtMs.Load()
+		keepVerdictTTL = c.localVerdictTTLMs.Load()
+		keepLastProbe = c.lastLocalProbeAtMs.Load()
+		keepFailCount = c.localFailCount.Load()
+		keepEff = c.effSignMode.Load()
+	}
 	// 旧身份的运行状态全部作废：通道健康、本地判定、失败连击
 	// 与猜你喜欢会话都不带进新身份。重置后不立即探测/扫通道，
-	// 等用户下一次真实请求自然验证。
+	// 等用户下一次真实请求自然验证。自动轮换在注册成功后把
+	// 上面保留的策略状态装回（见下方）。
 	c.channels.reset()
 	c.localVerdict.Store(localVerdictUnknown)
 	c.localVerdictAtMs.Store(0)
@@ -87,6 +122,7 @@ func (c *Client) ResetDevice(ctx context.Context) error {
 	c.lastLocalProbeAtMs.Store(0)
 	c.localFailCount.Store(0)
 	c.identityFailureStreak.Store(0)
+	c.quotaSpent.Store(false)
 	c.identityLoadedKey = ""
 	// video_detail 的 110001 冷却绑定旧身份：新身份不应继承
 	// 30 分钟强制 multi，先给它一次 video_detail 的机会。
@@ -120,8 +156,18 @@ func (c *Client) ResetDevice(ctx context.Context) error {
 	if err := c.registerIdentityLocked(ctx, p, true); err != nil {
 		return err
 	}
+	if !manual {
+		c.channels.restore(keepPref, keepPrefConfig, keepChannels)
+		c.localVerdict.Store(keepVerdict)
+		c.localVerdictAtMs.Store(keepVerdictAt)
+		c.localVerdictTTLMs.Store(keepVerdictTTL)
+		c.lastLocalProbeAtMs.Store(keepLastProbe)
+		c.localFailCount.Store(keepFailCount)
+		c.effSignMode.Store(keepEff)
+		c.schedulePersistIdentityState()
+	}
 	c.resetter.gen++
-	if c.logger != nil {
+	if manual && c.logger != nil {
 		c.logger.Printf("anonymous identity manually reset by user; new unified identity registered")
 	}
 	return nil

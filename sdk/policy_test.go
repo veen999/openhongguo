@@ -34,6 +34,21 @@ type policyFake struct {
 	// serveLocalAfterHits > 0 时，本地 multi 请求计数超过该值后
 	// 开始发模型，模拟本地首轮失败、重试轮恢复。
 	serveLocalAfterHits atomic.Int64
+	// serveRemoteAfterHits > 0 时，远程重签 multi 请求计数超过
+	// 该值后才发模型，模拟远程锚点首轮全空、重试轮恢复。
+	serveRemoteAfterHits atomic.Int64
+	// remoteNeverServe 时远程重签请求永不发模型（判定 Down 路径
+	// unidbg 全空、靠本地补试+重试恢复）。
+	remoteNeverServe atomic.Bool
+	// serveTabOnly 时只有 tab 通道（链尾部）发模型，模拟头部
+	// 全空、尾部独活的逐通道相位。
+	serveTabOnly atomic.Bool
+	tabHits      atomic.Int64
+	// serveTabAfterHits > 0 时 tab 通道在计数超过该值后才发模型，
+	// 模拟整链纯空一遍后相位翻转、重扫命中。
+	serveTabAfterHits atomic.Int64
+	// tabExplicitError 时 tab 通道回 HTTP 500（明确错误，非空发放）。
+	tabExplicitError atomic.Bool
 }
 
 // disableProbation 关掉试用期复探（默认目标年龄设为负值 = 身份永
@@ -69,12 +84,15 @@ func (f *policyFake) handler(req *Request) (*Response, error) {
 			}
 		}
 		localServe := f.serveV5.Load()
+		remoteServe := medusa == "m" && !f.remoteNeverServe.Load()
 		if medusa == "m" {
-			f.remoteMultiHits.Add(1)
+			if hits := f.remoteMultiHits.Add(1); f.serveRemoteAfterHits.Load() > 0 && hits <= f.serveRemoteAfterHits.Load() {
+				remoteServe = false
+			}
 		} else if hits := f.localMultiHits.Add(1); f.serveLocalAfterHits.Load() > 0 && hits > f.serveLocalAfterHits.Load() {
 			localServe = true
 		}
-		if localServe || medusa == "m" || (f.recoverAt.Load() != 0 && time.Now().UnixNano() > f.recoverAt.Load()) {
+		if localServe || remoteServe || (f.recoverAt.Load() != 0 && time.Now().UnixNano() > f.recoverAt.Load()) {
 			raw, err := os.ReadFile(filepath.Join("..", "testdata", "protocol", "drm-playback.json"))
 			if err != nil {
 				return nil, err
@@ -83,6 +101,16 @@ func (f *policyFake) handler(req *Request) (*Response, error) {
 		}
 		return &Response{StatusCode: 200, Headers: map[string]string{}}, nil
 	case strings.Contains(url, "video_tab/video_model"):
+		hits := f.tabHits.Add(1)
+		if f.tabExplicitError.Load() {
+			return &Response{StatusCode: 500, Headers: map[string]string{}, Body: []byte(`{"code":500}`)}, nil
+		}
+		if f.serveTabAfterHits.Load() > 0 && hits > f.serveTabAfterHits.Load() {
+			return &Response{StatusCode: 200, Headers: map[string]string{}, Body: []byte(tabModelJSON)}, nil
+		}
+		if f.serveTabOnly.Load() {
+			return &Response{StatusCode: 200, Headers: map[string]string{}, Body: []byte(tabModelJSON)}, nil
+		}
 		return &Response{StatusCode: 200, Headers: map[string]string{}}, nil
 	}
 	return &Response{StatusCode: 200, Headers: map[string]string{}}, nil
@@ -90,10 +118,17 @@ func (f *policyFake) handler(req *Request) (*Response, error) {
 
 func policyTestClient(t *testing.T, fake *policyFake) *Client {
 	t.Helper()
-	// 本地重试等待在测试里清零，顺序断言不靠真实延时。
-	oldDelay := localRetryDelay
+	// 本地重试/轮换冷却等待在测试里清零，顺序断言不靠真实延时
+	// （配额轮换全空一轮即转、至多 5 次，冷却口径由 rotation
+	// 测试单独覆盖）。
+	oldDelay, oldFailCD, oldWaitCap, oldDoc := localRetryDelay, rotationCooldownAfterFailure, maxRotationCooldownWaitInRequest, docV5RetryDelay
 	localRetryDelay = 0
-	t.Cleanup(func() { localRetryDelay = oldDelay })
+	rotationCooldownAfterFailure = 0
+	maxRotationCooldownWaitInRequest = 0
+	docV5RetryDelay = 0
+	t.Cleanup(func() {
+		localRetryDelay, rotationCooldownAfterFailure, maxRotationCooldownWaitInRequest, docV5RetryDelay = oldDelay, oldFailCD, oldWaitCap, oldDoc
+	})
 	prof, err := NewAnonymousDeviceProfile(nil, time.Now)
 	if err != nil {
 		t.Fatal(err)
@@ -363,4 +398,115 @@ func TestSequentialProbePreFlipsWhenConfirmedDown(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("effective = %q, want unidbg after confirmed-down sequential probe", c.EffectiveSigningMode())
+}
+
+// 检测头部全空、尾部独活时不得假阴性：发放是逐通道间歇相位
+// （2026-12-15 实测 player/playerV1 空、tabMulti 发放），快速
+// 检测须顺序探到尾部通道再下结论。
+func TestProbeSigningModeTailChannelAlive(t *testing.T) {
+	disableProbation(t)
+	fake := &policyFake{}
+	fake.serveTabOnly.Store(true)
+	c := policyTestClient(t, fake)
+	c.SetSigningMode("local")
+	res := c.ProbeSigningMode(context.Background(), "local")
+	if !res.OK {
+		t.Fatalf("probe = %+v, want OK via tail tab channel", res)
+	}
+	if got := fake.tabHits.Load(); got != 1 {
+		t.Fatalf("tab hits = %d, want 1 (probe reached tail)", got)
+	}
+}
+
+// 远程锚点（用户选 unidbg）首轮全空须隔几秒重试一次，与本地
+// 锚点同口径（2026-12-15 用户实报远程锚点播放看不到重试）。
+func TestRemoteAnchorRetriesOnce(t *testing.T) {
+	disableProbation(t)
+	fake := &policyFake{}
+	// 一轮链内 multi 路径被 mobileSparse 与 multi 两条通道各打
+	// 一次：前 2 次空、重试轮首次命中。
+	fake.serveRemoteAfterHits.Store(2)
+	c := policyTestClient(t, fake)
+	c.SetSigningMode("unidbg")
+	pb, err := c.ResolvePlayback(context.Background(), policyEpisodeID, PlaybackOptions{})
+	if pb == nil {
+		t.Fatalf("remote anchor resolve should succeed on retry, err = %v", err)
+	}
+	if got := fake.remoteMultiHits.Load(); got != 3 {
+		t.Fatalf("remote multi hits = %d, want 3 (2 initial + retry)", got)
+	}
+}
+
+// 判定 Down 路径：unidbg 全空后本地补试，补试全空须再重试
+// 本地一次（发放相位可能已翻转）。
+func TestDownVerdictLocalRetry(t *testing.T) {
+	disableProbation(t)
+	fake := &policyFake{}
+	fake.remoteNeverServe.Store(true)
+	fake.serveLocalAfterHits.Store(1)
+	c := policyTestClient(t, fake)
+	c.SetSigningMode("local")
+	c.recordLocalVerdict(false)
+	if got := c.EffectiveSigningMode(); got != "unidbg" {
+		t.Fatalf("setup: effective = %q, want unidbg", got)
+	}
+	pb, err := c.ResolvePlayback(context.Background(), policyEpisodeID, PlaybackOptions{})
+	if pb == nil {
+		t.Fatalf("down-path resolve should succeed on local retry, err = %v", err)
+	}
+	if got := fake.localMultiHits.Load(); got < 2 {
+		t.Fatalf("local multi hits = %d, want >= 2 (probe + retry)", got)
+	}
+}
+
+// 整链纯空发放后立刻零等待重扫一遍：首遍全空、相位翻转后
+// tab 发放，重扫命中，不进 3 秒重试轮（tab 只被打两遍：首遍
+// + 重扫；若靠策略层重试则还会多一整链）。
+func TestAllEmptyImmediateRescan(t *testing.T) {
+	disableProbation(t)
+	fake := &policyFake{}
+	fake.serveTabAfterHits.Store(1)
+	c := policyTestClient(t, fake)
+	c.SetSigningMode("local")
+	pb, err := c.resolvePlaybackChain(context.Background(), policyEpisodeID, SigningModeLocal, PlaybackOptions{})
+	if pb == nil {
+		t.Fatalf("rescan should succeed, err = %v", err)
+	}
+	if got := fake.tabHits.Load(); got != 2 {
+		t.Fatalf("tab hits = %d, want 2 (first pass + immediate rescan)", got)
+	}
+}
+
+// 有明确错误（非空发放）时不重扫：tab 回 500、其余空发放，
+// 整链只走一遍，明确错误不靠重扫解决、只给身份加压。
+func TestNoRescanOnExplicitError(t *testing.T) {
+	disableProbation(t)
+	fake := &policyFake{}
+	fake.tabExplicitError.Store(true)
+	c := policyTestClient(t, fake)
+	c.SetSigningMode("local")
+	pb, _ := c.resolvePlaybackChain(context.Background(), policyEpisodeID, SigningModeLocal, PlaybackOptions{})
+	if pb != nil {
+		t.Fatal("explicit-error chain should not succeed")
+	}
+	if got := fake.tabHits.Load(); got != 1 {
+		t.Fatalf("tab hits = %d, want 1 (no rescan on explicit error)", got)
+	}
+}
+
+// 快速检测一遍走完即停：首遍整链纯空不重扫（重扫/轮换是
+// 播放深度恢复），检测如实报空，不等第二遍。
+func TestProbeSigningModeFormalChainRescan(t *testing.T) {
+	disableProbation(t)
+	fake := &policyFake{}
+	fake.serveTabAfterHits.Store(1)
+	c := policyTestClient(t, fake)
+	c.SetSigningMode("local")
+	res := c.ProbeSigningMode(context.Background(), "local")
+	if res.OK {
+		t.Fatalf("probe = %+v, want fast empty without rescan", res)
+	}
+	if got := fake.tabHits.Load(); got != 1 {
+		t.Fatalf("tab hits = %d, want 1 (single pass, no rescan)", got)
+	}
 }

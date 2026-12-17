@@ -22,25 +22,40 @@ import (
 // 翻转以分钟计，45 秒足够让排队中的取址先用活通道，过期后自动重探。
 const channelDownDuration = 45 * time.Second
 
+// preferredTTL 是首选通道的记忆有效期：成功记录后 10 分钟内下一轮
+// 取址仍排最前（成功的一定排最前）；超过则视为过期、落回 AB 配置/
+// 注册形状序重新发现活通道——发放是逐通道间歇相位，十分钟前的成功
+// 不再证明该通道此刻发放，抱着旧首选每集先白打一发。每次成功刷新
+// （recordSuccess 更新 lastSuccess），TTL 以首选通道的 lastSuccess
+// 为准，已随健康表持久化，重启后按真实年龄判断；无 lastSuccess 的
+// 存量首选（旧档案）按过期处理。
+const preferredTTL = 10 * time.Minute
+
 // 本地取址通道名，与取址链中的尝试一一对应；channelV5Batch 是批量
 // 解析的 v5 POST，与单集 v5 同端点但独立记账（批量退化与单集链的
 // 健康互不牵连）。
 const (
-	channelVideoModelV5 = "videomodelv5"
-	channelV5           = "v5"
-	channelPlayerV1     = "playerv1"
-	channelTabMulti     = "tabmulti"
-	channelPlayer       = "player"
-	channelMultiV2      = "multiv2"
-	channelMulti        = "multi"
-	channelTab          = "tab"
-	channelV5Batch      = "v5batch"
+	channelDocV5         = "docv5"
+	channelVideoModelV5  = "videomodelv5"
+	channelV5            = "v5"
+	channelPlayerV1      = "playerv1"
+	channelTabMulti      = "tabmulti"
+	channelPlayer        = "player"
+	channelMultiV2       = "multiv2"
+	channelMulti         = "multi"
+	channelTab           = "tab"
+	channelMobileSparse  = "mobilesparse"
+	channelLegacyPreload = "legacypreload"
+	channelLegacyDefault = "legacydefault"
+	channelLegacyDetail  = "legacydetail"
+	channelV5Batch       = "v5batch"
 )
 
 // resolveChannelOrder 是单集取址链里通道的经典顺序（健康计划的基准
 // 序与全 down 时的回退序）。
 var resolveChannelOrder = []string{
-	channelVideoModelV5, channelPlayerV1, channelTabMulti, channelPlayer, channelMultiV2, channelMulti, channelTab,
+	channelDocV5, channelVideoModelV5, channelPlayerV1, channelTabMulti, channelPlayer, channelMobileSparse,
+	channelLegacyPreload, channelMultiV2, channelMulti, channelTab, channelLegacyDefault, channelLegacyDetail,
 }
 
 type channelState struct {
@@ -78,8 +93,13 @@ func (h *channelHealth) stateLocked(name string) *channelState {
 // 返回的也算）：清掉 down 状态，并立即把该通道设为首选——下
 // 一轮取址它排最前面（成功的一定排最前）。configPath 是记录
 // 时刻的 AB 配置播放路径，用于识别配置后续变化。批量通道
-// （v5batch）不在单集链内，只清 down、不抢首选。并发成功由
-// mu 串行化，最后成功者胜。
+// （v5batch）不在单集链内，只清 down、不抢首选。PLAYER 是
+// 单次发放通道（同身份恰好发一次后恒空）：只清 down、永不
+// 成为首选——否则每集链首都先白打一发已耗尽的 PLAYER，且旧
+// 逻辑还会据此预轮换身份（每集轮换+toast，2026-12-16 用户
+// 裁定身份复用如 hongguoTV）。只有可多次发放的通道能当首选；
+// PLAYER 成功也不撤销已有首选。并发成功由 mu 串行化，最后
+// 成功者胜。
 func (h *channelHealth) recordSuccess(name string, now time.Time, configPath string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -87,6 +107,14 @@ func (h *channelHealth) recordSuccess(name string, now time.Time, configPath str
 	st.lastSuccess = now
 	st.downUntil = time.Time{}
 	st.consecEmpty = 0
+	if name == channelPlayer {
+		// 存量首选若是 PLAYER（旧版本记录）一并撤销。
+		if h.preferred == channelPlayer {
+			h.preferred = ""
+			h.preferredConfig = ""
+		}
+		return
+	}
 	for _, n := range resolveChannelOrder {
 		if n == name {
 			h.preferred = name
@@ -139,10 +167,14 @@ func (h *channelHealth) reset() {
 	h.preferredConfig = ""
 }
 
-// restore 从持久化状态恢复健康表。
+// restore 从持久化状态恢复健康表。存量首选若是 PLAYER（单次
+// 发放通道，旧版本记录）直接丢弃：它永不该占链首。
 func (h *channelHealth) restore(preferred, preferredConfig string, states map[string]ChannelHealthState) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if preferred == channelPlayer {
+		preferred, preferredConfig = "", ""
+	}
 	h.preferred = preferred
 	h.preferredConfig = preferredConfig
 	h.states = make(map[string]*channelState, len(states))
@@ -158,10 +190,12 @@ func (h *channelHealth) restore(preferred, preferredConfig string, states map[st
 	}
 }
 
-// snapshot 导出可持久化的健康状态。
-func (h *channelHealth) snapshot() (string, string, map[string]ChannelHealthState) {
+// snapshot 导出可持久化的健康状态。首选已过 TTL 时一并清除，
+// 不把过期首选写回档案。
+func (h *channelHealth) snapshot(now time.Time) (string, string, map[string]ChannelHealthState) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.expirePreferredLocked(now)
 	out := make(map[string]ChannelHealthState, len(h.states))
 	for name, st := range h.states {
 		saved := ChannelHealthState{ConsecEmpty: st.consecEmpty}
@@ -176,10 +210,32 @@ func (h *channelHealth) snapshot() (string, string, map[string]ChannelHealthStat
 	return h.preferred, h.preferredConfig, out
 }
 
-// preferredChannel 返回当前首选通道与其记录时配置（可能为空）。
-func (h *channelHealth) preferredChannel() (string, string) {
+// expirePreferredLocked 在首选超过 preferredTTL（或无成功记录）
+// 时清除首选。调用方须持 mu。
+func (h *channelHealth) expirePreferredLocked(now time.Time) {
+	if h.preferred == channelPlayer {
+		// PLAYER 单次发放永不首选（任何来源的存量一律撤销）。
+		h.preferred = ""
+		h.preferredConfig = ""
+		return
+	}
+	if h.preferred == "" {
+		return
+	}
+	st := h.states[h.preferred]
+	if st != nil && !st.lastSuccess.IsZero() && now.Sub(st.lastSuccess) <= preferredTTL {
+		return
+	}
+	h.preferred = ""
+	h.preferredConfig = ""
+}
+
+// preferredChannel 返回当前首选通道与其记录时配置（可能为空）；
+// 过 TTL 的首选视为不存在并清除，调用方落回 AB/形状序。
+func (h *channelHealth) preferredChannel(now time.Time) (string, string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.expirePreferredLocked(now)
 	return h.preferred, h.preferredConfig
 }
 
@@ -216,6 +272,7 @@ func (h *channelHealth) plan(now time.Time) chainPlan {
 		}
 	}
 	p.allDown = downCount == len(resolveChannelOrder)
+	h.expirePreferredLocked(now)
 	if pref := h.preferred; pref != "" {
 		known := false
 		for _, name := range resolveChannelOrder {
@@ -285,12 +342,42 @@ func isEmptyIssuanceError(err error) bool {
 	return false
 }
 
+// probeNoPoisonKey 标记检测（ProbeSigningMode）的通道尝试：
+// 检测隔离（hongguoTV 口径）——成功与空返都不记健康表、不动
+// 首选、不持久化；正式状态由真实播放路径维护。后台复核不带
+// 此标记，照常记账维护判定。
+type probeNoPoisonKey struct{}
+
+func withProbeNoPoison(ctx context.Context) context.Context {
+	return context.WithValue(ctx, probeNoPoisonKey{}, true)
+}
+
+// probeFastKey 标记快速检测：链首（首选/AB）命中即返回（正式链
+// 本就如此），整链全空不做零等待重扫、轮换至多 1 次——检测
+// 回答「现在能不能取到流」，不该跑满播放的深度重试（2026-12-16
+// 用户实报本地检测太慢，此前 <1s）。
+type probeFastKey struct{}
+
+func withProbeFast(ctx context.Context) context.Context {
+	return context.WithValue(ctx, probeFastKey{}, true)
+}
+
+func isProbeFast(ctx context.Context) bool {
+	return ctx.Value(probeFastKey{}) != nil
+}
+
 // noteChannelOutcome 把一次通道尝试的结果记进健康跟踪：拿到模型是
 // 成功；只有空发放（isEmptyIssuanceError）标 down。上下文取消、
 // 设备被拒、传输/内容/解析类失败都不归咎于通道、不记录——通道
 // 是否发放无从由这类失败判断，标 down 只会误跳活通道。
 func (c *Client) noteChannelOutcome(ctx context.Context, name string, playback *model.Playback, err error) {
+	if ctx.Value(probeNoPoisonKey{}) != nil {
+		return
+	}
 	if playback != nil {
+		// 成功只记健康：PLAYER 单次发放也不标记配额、不预
+		// 轮换（身份复用，轮换只由整链全空一轮触发，见
+		// rotation.go）；PLAYER 永不成为首选（recordSuccess）。
 		c.channels.recordSuccess(name, c.clock(), c.configPlaybackPath())
 		c.schedulePersistIdentityState()
 		return

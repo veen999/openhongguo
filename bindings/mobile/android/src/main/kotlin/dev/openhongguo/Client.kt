@@ -47,6 +47,8 @@ data class SigningModeProbe(
     val maxDefinition: String = "",
     /** 失败类别：empty / timeout / unreachable / error；成功时为空。 */
     val errorKind: String = "",
+    /** 本次检测内是否自动轮换过身份（仅本地行）；结果为最终身份实测。 */
+    val rotated: Boolean = false,
 )
 
 /** ConfigSnapshot 是上游 AB 配置的一次拉取结果（平台开关面）。 */
@@ -67,13 +69,22 @@ data class ConfigSnapshot(
     val personalSwitch: Boolean,
 )
 
-/** IdentityHealth 是匿名身份健康摘要。 */
+/** IdentityHealth 是匿名身份健康摘要。ttreqPresent/deviceTokenPresent 只报注册捕获是否完整，不含值。 */
 data class IdentityHealth(
     val registration: String = "",
     val registeredAt: Long = 0,
     val failureStreak: Int = 0,
     val lastFailureKind: String = "",
     val manualResetRecommended: Boolean = false,
+    val ttreqPresent: Boolean = false,
+    val deviceTokenPresent: Boolean = false,
+    val storeRegion: String = "",
+    /** 最近一次自动轮换时刻（Unix 毫秒，0 = 从未）。 */
+    val autoRotatedAt: Long = 0,
+    /** 进程内累计自动轮换次数。 */
+    val autoRotations: Int = 0,
+    /** 自动轮换开关当前状态。 */
+    val autoRotateEnabled: Boolean = true,
 ) {
     internal companion object {
         fun fromJson(o: JSONObject) = IdentityHealth(
@@ -82,6 +93,12 @@ data class IdentityHealth(
             failureStreak = o.optInt("failureStreak", 0),
             lastFailureKind = o.optString("lastFailureKind", ""),
             manualResetRecommended = o.optBoolean("manualResetRecommended", false),
+            ttreqPresent = o.optBoolean("ttreqPresent", false),
+            deviceTokenPresent = o.optBoolean("deviceTokenPresent", false),
+            storeRegion = o.optString("storeRegion", ""),
+            autoRotatedAt = o.optLong("autoRotatedAt", 0),
+            autoRotations = o.optInt("autoRotations", 0),
+            autoRotateEnabled = o.optBoolean("autoRotateEnabled", true),
         )
     }
 }
@@ -93,6 +110,25 @@ data class BatchPlaybackResult(
     /** 解析失败的集及原因，按 episodeId 索引。 */
     val errors: Map<String, OpenhongguoException> = emptyMap(),
 )
+
+/** SdkHttpResponse 是宿主传输层返回的原始响应，body 保持原样（可能 gzip）。 */
+data class SdkHttpResponse(
+    val status: Int,
+    /** 响应头名→值，不含 Set-Cookie/Cookie。 */
+    val headers: Map<String, String> = emptyMap(),
+    /** Set-Cookie 的名值对。 */
+    val cookies: Map<String, String> = emptyMap(),
+    val body: ByteArray = ByteArray(0),
+)
+
+/**
+ * SdkHttpTransport 由宿主注入（Android 侧 OkHttp 实现），SDK 的每个请求
+ * 都经它发送。在 SDK 线程里同步调用，必须线程安全；只有收不到响应时
+ * 才抛异常，HTTP 错误状态码作为 SdkHttpResponse 返回。
+ */
+fun interface SdkHttpTransport {
+    fun execute(method: String, url: String, headers: Map<String, String>, body: ByteArray): SdkHttpResponse
+}
 
 /** ClientOptions 是 OpenhongguoClient 的设置，全部可选。 */
 data class ClientOptions(
@@ -117,6 +153,11 @@ data class ClientOptions(
     val signerUrl: String? = null,
     /** 签名服务的 token，服务端设置了 SIGNER_TOKEN 时才需要。 */
     val signerToken: String? = null,
+    /**
+     * 宿主传输层（OkHttp）；为空时用 SDK 内置 Go net/http 发送。
+     * 传输层指纹对照实验用：同一身份切换传输层看上游发放是否变化。
+     */
+    val httpTransport: SdkHttpTransport? = null,
 ) {
     internal fun toJson(): JSONObject = JSONObject().apply {
         put("apiOrigin", apiOrigin)
@@ -167,7 +208,26 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
         fun create(profile: File, options: ClientOptions = ClientOptions()): OpenhongguoClient {
             val logger = options.logger?.let { log -> dev.openhongguo.core.Logger { log(it) } }
             val client = try {
-                Core.newClient(profile.path, options.toJson().toString(), logger)
+                val transport = options.httpTransport
+                if (transport == null) {
+                    Core.newClient(profile.path, options.toJson().toString(), logger)
+                } else {
+                    Core.newClientWithTransport(
+                        profile.path, options.toJson().toString(), logger,
+                        dev.openhongguo.core.HttpTransport { method, url, headersJSON, body ->
+                            val headers = JSONObject(headersJSON ?: "{}").let { o ->
+                                o.keys().asSequence().associateWith { o.optString(it) }
+                            }
+                            val resp = transport.execute(method, url, headers, body ?: ByteArray(0))
+                            dev.openhongguo.core.HttpResponse().apply {
+                                setStatus(resp.status.toLong())
+                                setHeaders(JSONObject(resp.headers).toString())
+                                setCookies(JSONObject(resp.cookies).toString())
+                                setBody(resp.body)
+                            }
+                        },
+                    )
+                }
             } catch (e: Exception) {
                 throw OpenhongguoException.parse(e.message)
             }
@@ -312,10 +372,24 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
      * 一集的播放模型；加密剧集同时给出内容密钥。
      * forDownload=true 为下载取址：一致形状通道优先，链接等级与
      * 统一身份一致、不易撞 CDN 突发限速；播放取址保持默认链序。
+     * speculative=true 为投机取址（预加载/预热）：单遍取址链、
+     * 失败即返，永不轮换身份、不重试、不远程兜底；真正播放时
+     * 用默认 false 走完整编排。批量预取/投机拿到的模型进 SDK
+     * 模型缓存，后续 resolvePlayback 未过期直接复用；
+     * refreshModel=true 绕过缓存强制重取（地址失效重取址用）。
      */
-    suspend fun resolvePlayback(episodeId: String, forDownload: Boolean = false): PlaybackResult {
-        val o = if (forDownload) {
-            call("resolvePlayback", episodeId, JSONObject().put("for_download", true)).asObject()
+    suspend fun resolvePlayback(
+        episodeId: String,
+        forDownload: Boolean = false,
+        speculative: Boolean = false,
+        refreshModel: Boolean = false,
+    ): PlaybackResult {
+        val o = if (forDownload || speculative || refreshModel) {
+            val opts = JSONObject()
+            if (forDownload) opts.put("for_download", true)
+            if (speculative) opts.put("speculative", true)
+            if (refreshModel) opts.put("refresh_model", true)
+            call("resolvePlayback", episodeId, opts).asObject()
         } else {
             call("resolvePlayback", episodeId).asObject()
         }
@@ -326,16 +400,23 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
         )
     }
 
-    /** 多集的播放模型，一次请求批量解析（同一播放身份复用）；results 只含成功的集，errors 逐集给出失败原因。 */
+    /**
+     * 多集的播放模型：官方 multi 批量一次请求拿回多集（同一播放
+     * 身份复用，普通短剧 key "1"），模型进 SDK 缓存供后续单集
+     * 复用。speculative=true 为预取（current+next 窗口）：只发
+     * 批量请求、不逐集整链回退、不轮换身份。results 只含成功
+     * 的集，errors 逐集给出失败原因。
+     */
     suspend fun resolvePlaybackBatch(
         episodeIds: List<String>,
         forDownload: Boolean = false,
+        speculative: Boolean = false,
     ): BatchPlaybackResult {
-        val o = if (forDownload) {
-            call(
-                "resolvePlaybackBatch", JSONArray(episodeIds),
-                JSONObject().put("for_download", true),
-            ).asObject()
+        val o = if (forDownload || speculative) {
+            val opts = JSONObject()
+            if (forDownload) opts.put("for_download", true)
+            if (speculative) opts.put("speculative", true)
+            call("resolvePlaybackBatch", JSONArray(episodeIds), opts).asObject()
         } else {
             call("resolvePlaybackBatch", JSONArray(episodeIds)).asObject()
         }
@@ -366,6 +447,7 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
             latencyMs = o.optLong("latencyMs"),
             maxDefinition = o.optString("maxDefinition", ""),
             errorKind = o.optString("errorKind", ""),
+            rotated = o.optBoolean("rotated", false),
         )
     }
 
@@ -409,9 +491,14 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
     suspend fun chapterContent(bookId: String, itemId: String): ChapterContent =
         ChapterContent.fromJson(call("chapterContent", bookId, itemId).asObject())
 
-    /** 用户手动重置匿名身份：丢弃当前身份并立即注册一台新的统一身份。只能由用户明确触发。 */
+    /** 用户手动重置匿名身份：丢弃当前身份并立即注册一台新的统一身份。 */
     suspend fun resetDevice() {
         call("resetDevice")
+    }
+
+    /** 开关自动身份轮换：本地取址连续两轮整链空发放后自动换新身份重试（默认开）。 */
+    suspend fun setAutoRotateIdentity(enabled: Boolean) {
+        call("setAutoRotateIdentity", enabled)
     }
 
     /** 当前匿名身份健康摘要（不含身份标识），供界面提示手动重置。 */

@@ -103,3 +103,18 @@ func digitsOnly(s string) bool {
 	}
 	return true
 }
+
+// DeviceLevel 是官方 biz_param.device_level 分档（枚举
+// Low=1/Middle=2/High=3，官方反编译 model/w）：按设备档位
+// 取值，高档机型默认 3。默认画像 Xiaomi 14/Android 14 为高档。
+func (d Device) DeviceLevel() int {
+	d = d.OrDefault()
+	switch {
+	case d.OSAPI >= 33 && d.DPI >= 400:
+		return 3
+	case d.OSAPI >= 29:
+		return 2
+	default:
+		return 1
+	}
+}

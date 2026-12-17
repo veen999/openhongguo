@@ -141,7 +141,7 @@ func TestCLIAnonymousReadsUseShippedClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("profile after manual reset: %v", err)
 	}
-	if !bytes.Contains(resetSaved, []byte(`"registration":"unified-enriched"`)) ||
+	if !bytes.Contains(resetSaved, []byte(`"registration":"catalog"`)) ||
 		!bytes.Contains(resetSaved, []byte(`"registration_attempts"`)) {
 		t.Fatalf("manual reset profile = %s", resetSaved)
 	}

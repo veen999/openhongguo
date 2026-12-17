@@ -14,9 +14,13 @@ import (
 // ab_result 同名键，缺省回退 native settings）。本文件复刻这条读取
 // 路径中与播放/目录相关的部分：video_tab 总开关、播放路径实验
 // video_player_api_dr_scene、continue_watch 分组与个人化开关。
-// 读到的播放路径（V1 / V2 · dr_scene）直接决定取址链首通道
-// （见 resolveChainOrder），dr_scene 同时决定 multi V2 通道的
-// 场景段（见 resolvePlaybackViaMultiPlayerV2）；其余键落进快照供界面展示与
+// 读到的播放路径（V1 / V2 · dr_scene）决定取址链 player/
+// docV5/player 之后第三位的通道（见 resolveChainOrder），dr_scene 同时决定 multi
+// V2 通道的场景段（见 resolvePlaybackViaMultiPlayerV2）。
+// AB 语义按官方 74516 反编译（2026-12-15，doc §3 结论反转）：
+// 默认 false = V1 无场景段路径（multi_video_model/v1/），
+// enable=true = dr_scene 场景段路径（multi_video_model/
+// player/v1，场景值 player）。其余键落进快照供界面展示与
 // 变更日志——平台改配置，我方下一次启动即跟随，不再靠人工探针
 // 发现。诚实边界：静默规则变化（端点下线、常量轮换）不带配置信
 // 号，配置面跟随不了那一类，只能靠通道健康探测缩短发现时间。
@@ -33,7 +37,8 @@ type ConfigSnapshot struct {
 	// 播放路径实验 video_player_api_dr_scene 的 enable 值；键缺
 	// 失 = 未命中实验 = false（官方读取点语义：默认 {"enable":false}）。
 	DrSceneEnabled bool `json:"drSceneEnabled"`
-	// 当前生效的播放路径标签："V2 · dr_scene" 或 "V1"。
+	// 当前生效的播放路径标签："V2 · dr_scene"（场景段路径）
+	// 或 "V1"（无场景段路径，AB 默认）。
 	PlaybackPath string `json:"playbackPath"`
 	// continue_watch_ab 的 ab_type；未拉到时为 -1。
 	ContinueWatchType int `json:"continueWatchType"`

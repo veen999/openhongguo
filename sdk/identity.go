@@ -3,7 +3,7 @@ package sdk
 import (
 	"context"
 	"errors"
-	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/beilunyang/openhongguo/internal/protocol"
@@ -122,20 +122,34 @@ func ensureIdentityState(p *DeviceProfile, now time.Time) bool {
 	if st.Registration == "" {
 		if guestReady(p) {
 			st.Registration = registrationLegacyCatalog
-			if st.RegisteredAt == 0 && !p.CreatedAt.IsZero() {
-				st.RegisteredAt = p.CreatedAt.UnixMilli()
-			}
 		} else {
 			st.Registration = registrationCatalog
 		}
 		changed = true
 	}
 	if guestReady(p) && st.RegisteredAt == 0 {
-		if !p.CreatedAt.IsZero() {
-			st.RegisteredAt = p.CreatedAt.UnixMilli()
-		} else {
-			st.RegisteredAt = now.UnixMilli()
+		// 存量身份无续期时刻：以现在为基准，6 小时后才续期，
+		// 不在升级首启立刻重注册。
+		st.RegisteredAt = now.UnixMilli()
+		changed = true
+	}
+	// apk_first_install_time 播种：存量档案用创建时间（无则注册
+	// 时刻/现在）固定下来，此后跨注册不变。
+	if st.ApkFirstInstallTime == 0 {
+		switch {
+		case !p.CreatedAt.IsZero():
+			st.ApkFirstInstallTime = p.CreatedAt.UnixMilli()
+		case st.RegisteredAt != 0:
+			st.ApkFirstInstallTime = st.RegisteredAt
+		default:
+			st.ApkFirstInstallTime = now.UnixMilli()
 		}
+		changed = true
+	}
+	// 存量已注册身份至少查过一次 OAID：query_times 播种为 1，
+	// 下一次注册递增为 2；未注册档案从 0 起、首注册为 1。
+	if guestReady(p) && st.OAIDQueryTimes == 0 {
+		st.OAIDQueryTimes = 1
 		changed = true
 	}
 	return changed
@@ -159,6 +173,9 @@ func (c *Client) hydrateIdentityStateLocked(p *DeviceProfile) {
 	c.localVerdictTTLMs.Store(p.State.LocalVerdictTTL)
 	c.lastLocalProbeAtMs.Store(p.State.LastLocalProbeAt)
 	c.identityFailureStreak.Store(int32(p.State.IdentityFailureStreak))
+	// quota_spent 存量标记不再装载：配额预轮换已废除（身份
+	// 复用，轮换只由整链全空触发），旧档案带 true 也不轮换。
+	c.quotaSpent.Store(false)
 	if c.signingMode() == SigningModeLocal {
 		if verdict, fresh := c.localVerdictFresh(); fresh {
 			if verdict == localVerdictAlive {
@@ -194,7 +211,7 @@ func (c *Client) persistIdentityRuntimeState(ctx context.Context) error {
 		return nil
 	}
 	ensureIdentityState(p, c.clock())
-	preferred, preferredConfig, channels := c.channels.snapshot()
+	preferred, preferredConfig, channels := c.channels.snapshot(c.clock())
 	p.State.ChannelPreferred = preferred
 	p.State.ChannelPreferredConfig = preferredConfig
 	p.State.Channels = channels
@@ -202,6 +219,8 @@ func (c *Client) persistIdentityRuntimeState(ctx context.Context) error {
 	p.State.LocalVerdictAt = c.localVerdictAtMs.Load()
 	p.State.LocalVerdictTTL = c.localVerdictTTLMs.Load()
 	p.State.LastLocalProbeAt = c.lastLocalProbeAtMs.Load()
+	// quota_spent 只为档案兼容保留，恒写 false（见上）。
+	p.State.QuotaSpent = false
 	return c.profileStore.Save(ctx, p)
 }
 
@@ -300,52 +319,37 @@ func (c *Client) registerIdentityLocked(ctx context.Context, p *DeviceProfile, m
 	pruneRegistrationAttempts(st, now)
 	st.RegistrationAttempts = append(st.RegistrationAttempts, now.UnixMilli())
 	st.Registration = registrationCatalog
+	// 注册自洽（slice 1）：apk_first_install_time 已由
+	// ensureIdentityState 播种并持久化，跨注册不变；OAID 值
+	// 保持不变，query_times 本次注册 +1 并先落盘（注册失败
+	// 也算查过一次）；OAID 对象 req_id 每次现生成、与 OAID
+	// 值及 header req_id 相互独立，不再复用。
+	if p.OAID == "" {
+		p.OAID = randomUUID()
+	}
+	st.OAIDQueryTimes++
+	oaidReqID := randomUUID()
 	if err := c.profileStore.Save(ctx, p); err != nil {
 		return err
 	}
 
-	// 注册形状恢复为统一改造前的目录注册（log5-applog-lq +
-	// BuildRegisterBody + Xiaomi 默认画像）：v1.0.8 把旧播放注册
-	// 形状拿来当唯一身份后，用户手机 video_detail/选集被
-	// 110001 拒绝；目录形状新身份探针实证本地播放 playerV1
-	// 通道立即发放（probe-registration-shape.txt），单身份可
-	// 同时服务目录与播放，不再需要第二台播放身份。
-	dev := c.device
-	p.Device = &dev
-	body, err := protocol.BuildRegisterBody(protocol.RegisterIdentity{
-		CDID: p.CDID, OpenUDID: p.OpenUDID, ClientUDID: p.ClientUDID, OAID: p.OAID, ReqID: p.ReqID,
-		Device: dev,
-	}, now)
-	if err != nil {
-		return c.noteRegistrationFailureLocked(ctx, p, err)
-	}
-	if len(body) < 6 || body[0] != 0x74 || body[1] != 0x63 {
-		return c.noteRegistrationFailureLocked(ctx, p, ErrSignerUnavailable)
-	}
-	q := url.Values{}
-	q.Set("req_id", p.ReqID)
-	q.Set("tt_data", "a")
-	headers := map[string]string{
-		"User-Agent":                protocol.UserAgent(dev),
-		"Content-Type":              "application/octet-stream;tt-data=a",
-		"log-encode-type":           "gzip",
-		"sdk-version":               "2",
-		"passport-sdk-version":      "5051452",
-		"x-vc-bdturing-sdk-version": "4.0.3.cn",
-		"x-ss-dp":                   protocol.AID,
-		"X-SS-STUB":                 protocol.ContentMD5(body),
-	}
-	raw, cookies, err := c.doOnce(ctx, "POST", c.registerOrigin+protocol.PathRegister+"?"+q.Encode(), headers, body, 0)
-	if err != nil {
-		return c.noteRegistrationFailureLocked(ctx, p, err)
-	}
-	registered, err := protocol.ParseRegister(raw)
+	// 注册体走 TV 74332 头 + 官方字段集（OAID 对象、custom
+	// 四键、apk_first_install_time、sdk_version rc.33 老栈
+	// 覆写，见 BuildTVRegisterBody），host/query 走老栈
+	// applog 形状（log.snssdk.com、tt_data=a，见
+	// performRegistration）。doc builder（BuildRegisterBody）
+	// 保留未用，作回滚/探针对照。只影响首次注册与用户手动
+	// 重置/自动轮换后的新身份。
+	registered, cookies, err := c.performRegistration(ctx, p, now, oaidReqID)
 	if err != nil {
 		return c.noteRegistrationFailureLocked(ctx, p, err)
 	}
 	p.DeviceID = registered.DeviceID
 	p.InstallID = registered.InstallID
 	p.DeviceToken = registered.DeviceToken
+	if registered.KlinkEgdi != "" {
+		p.KlinkEgdi = registered.KlinkEgdi
+	}
 	applyGuestCookies(p, cookies)
 	st.RegisteredAt = c.clock().UnixMilli()
 	st.ManualResetPending = false
@@ -355,12 +359,117 @@ func (c *Client) registerIdentityLocked(ctx context.Context, p *DeviceProfile, m
 	st.LastIdentityFailureAt = 0
 	st.LastIdentityFailureKind = ""
 	st.LastManualResetPromptAt = 0
+	st.QuotaSpent = false
 	if err := c.profileStore.Save(ctx, p); err != nil {
 		return err
 	}
+	// 非敏感诊断：只报 cookie/token 是否捕获与 store-region
+	// 值（区域码非凭据），绝不打印 ttreq/device_token 本身。
+	// 供盒验/真机 logcat 确认注册响应捕获完整性。
+	if c.logger != nil {
+		c.logger.Printf("anonymous registration ok host=%s ticket_present=%v token_present=%v klink_present=%v store_region=%q",
+			c.registerOrigin, p.TTReq != "", p.DeviceToken != "", p.KlinkEgdi != "", p.StoreRegion)
+	}
+	// 注册后拉取 log_settings（官方激活时序）：best-effort，
+	// 节流/失败只记退避不影响注册结果。
+	c.fetchLogSettingsLocked(ctx, p)
+	c.maybeAppAlertCheckLocked(ctx, p, true)
+	c.maybeAppLogLocked(ctx, p, "launch", true)
 	c.identityLoadedKey = ""
 	c.hydrateIdentityStateLocked(p)
 	return nil
+}
+
+// fetchLogSettingsLocked 注册后 POST /service/2/log_settings/
+// 拉取日志配置（官方 AppLog 激活类调用）。节流处理：成功记
+// LogSettingsAt，6 小时内不重复拉；429/节流响应或传输失败
+// 记 LogSettingsRetryAt 退避 1 小时，绝不阻断注册/播放。
+func (c *Client) fetchLogSettingsLocked(ctx context.Context, p *DeviceProfile) {
+	now := c.clock()
+	st := p.State
+	if st.LogSettingsAt > 0 && now.UnixMilli()-st.LogSettingsAt < int64(6*time.Hour/time.Millisecond) {
+		return
+	}
+	if st.LogSettingsRetryAt > now.UnixMilli() {
+		return
+	}
+	// 官方形状 POST ss_app_log 信封（ttEncrypt+gzip），
+	// query 带身份参；节流响应/失败退避 1 小时。
+	body := c.applogEnvelope(p, nil)
+	raw, _, err := c.doOnce(ctx, "POST", c.registerOrigin+protocol.PathLogSettings+"?tt_data=a&"+c.applogQuery(p), c.applogHeaders(p, body), body, 0)
+	if err != nil || len(raw) == 0 {
+		st.LogSettingsRetryAt = now.Add(time.Hour).UnixMilli()
+		_ = c.profileStore.Save(ctx, p)
+		if c.logger != nil {
+			c.logger.Printf("log_settings fetch throttled/failed, retry after 1h")
+		}
+		return
+	}
+	st.LogSettingsAt = now.UnixMilli()
+	st.LogSettingsRetryAt = 0
+	_ = c.profileStore.Save(ctx, p)
+}
+
+// performRegistration 发一次 TV 形状注册请求并解析结果，不落盘、
+// 不记预算：主身份注册（registerIdentityLocked，带预算/退避/持久化）
+// 线上形状。成功只返回服务端分配的 id/token 与 cookie，由调用方
+// 决定是否持久化。注册请求只发一次，不走通用重试。
+func (c *Client) performRegistration(ctx context.Context, p *DeviceProfile, now time.Time, oaidReqID string) (*protocol.RegisterResult, map[string]string, error) {
+	dev := c.device
+	p.Device = &dev
+	apkFirstInstall := int64(0)
+	oaidQueryTimes := 0
+	if p.State != nil {
+		apkFirstInstall = p.State.ApkFirstInstallTime
+		oaidQueryTimes = p.State.OAIDQueryTimes
+	}
+	body, err := protocol.BuildTVRegisterBody(protocol.RegisterIdentity{
+		CDID: p.CDID, OpenUDID: p.OpenUDID, ClientUDID: p.ClientUDID, OAID: p.OAID,
+		OAIDReqID: oaidReqID, OAIDQueryTimes: oaidQueryTimes, ReqID: p.ReqID,
+		ApkFirstInstallTime: apkFirstInstall,
+		Device:              dev,
+	}, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(body) < 6 || body[0] != 0x74 || body[1] != 0x63 {
+		return nil, nil, ErrSignerUnavailable
+	}
+	// 默认 origin 即老栈 applog 官方主机 log.snssdk.com
+	// （defaultRegisterOrigin，725 反编译）；调用方显式配置
+	// RegisterOrigin（测试/自部署）时原样使用。query 只带
+	// tt_data=a：cronet/ttnet/use_store_region_cookie 是 TV
+	// 形状的 TTNet 附加参（且版本串为 2026 代际，与 74332
+	// 头自相矛盾），不在 applog dex 内，老栈形状不带。
+	registerOrigin := c.registerOrigin
+	query := "tt_data=a"
+	headers := map[string]string{
+		"User-Agent":                protocol.UserAgentFor(dev, protocol.TabVersionCode),
+		"Content-Type":              "application/octet-stream;tt-data=a",
+		"log-encode-type":           "gzip",
+		"x-ss-dp":                   protocol.AID,
+		"x-ss-req-ticket":           strconv.FormatInt(now.UnixMilli(), 10),
+		"x-vc-bdturing-sdk-version": "4.0.3.cn",
+		"lc":                        "101",
+		"sdk-version":               "2",
+		"passport-sdk-version":      "5051452",
+		"x-neptune":                 "-8|50:51:59:30:40:47:49:39",
+		"X-SS-STUB":                 protocol.ContentMD5(body),
+	}
+	// applog 头出示上次注册下发的 klink_egdi（续期/重注册时
+	// 服务端据此认同一台设备；首次注册无值不带）。
+	if p.KlinkEgdi != "" {
+		headers["klink_egdi"] = p.KlinkEgdi
+	}
+	raw, cookies, err := c.doOnce(ctx, "POST", registerOrigin+protocol.PathRegister+"?"+query, headers, body, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	registered, err := protocol.ParseRegister(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &registered, cookies, nil
 }
 
 func (c *Client) noteRegistrationFailureLocked(ctx context.Context, p *DeviceProfile, cause error) error {
@@ -402,12 +511,8 @@ func withIdentityGuard[T any](ctx context.Context, c *Client, playback bool, cal
 // withNoncriticalIdentityGuard 用于猜你喜欢、相关作品、评论、
 // 配置等非关键调用：失败原样上抛给调用方降级，不累计身份异常、
 // 不提示重置，更不换身份。
-// withVideoDetailIdentityGuard 用于 video_detail 详情/选集：只有
-// 这条已证实端点自身的成功才能清除 video_detail_110001 连击，
-// 搜索/季表/猜你喜欢成功不能掩盖详情持续被拒。
-func withVideoDetailIdentityGuard[T any](ctx context.Context, c *Client, call func(context.Context) (T, error)) (T, error) {
-	return withIdentityPolicy(ctx, c, identityPolicyVideoDetail, call)
-}
+// video_detail 详情/选集与播放共用同一身份，用
+// withNoncriticalIdentityGuard：详情成败不累计主身份异常。
 
 func withNoncriticalIdentityGuard[T any](ctx context.Context, c *Client, call func(context.Context) (T, error)) (T, error) {
 	return withIdentityPolicy(ctx, c, identityPolicyNoncritical, call)
@@ -544,13 +649,24 @@ func (c *Client) noteIdentityFailure(ctx context.Context, kind string, definitiv
 }
 
 // IdentityHealth 是当前匿名身份的健康摘要，供绑定层/界面展示
-// 是否应提示手动重置。它不包含 device_id 等身份标识。
+// 是否应提示手动重置。它不包含 device_id 等身份标识；
+// TTReqPresent/DeviceTokenPresent 只报注册响应捕获是否完整
+// （布尔，不含值），StoreRegion 是区域码非凭据。
 type IdentityHealth struct {
 	Registration           string `json:"registration"`
 	RegisteredAt           int64  `json:"registeredAt"`
 	FailureStreak          int    `json:"failureStreak"`
 	LastFailureKind        string `json:"lastFailureKind,omitempty"`
 	ManualResetRecommended bool   `json:"manualResetRecommended"`
+	TTReqPresent           bool   `json:"ttreqPresent"`
+	DeviceTokenPresent     bool   `json:"deviceTokenPresent"`
+	StoreRegion            string `json:"storeRegion,omitempty"`
+	// AutoRotatedAt 是最近一次自动轮换的时刻（Unix 毫秒，0 =
+	// 从未自动轮换），AutoRotations 是进程内累计自动轮换次数；
+	// 界面据此提示「本地身份已自动轮换」。
+	AutoRotatedAt     int64 `json:"autoRotatedAt,omitempty"`
+	AutoRotations     int   `json:"autoRotations,omitempty"`
+	AutoRotateEnabled bool  `json:"autoRotateEnabled"`
 }
 
 // IdentityHealth 返回持久化的身份健康状态；尚无身份时返回零值。
@@ -578,5 +694,11 @@ func (c *Client) IdentityHealth(ctx context.Context) (IdentityHealth, error) {
 		FailureStreak:          st.IdentityFailureStreak,
 		LastFailureKind:        st.LastIdentityFailureKind,
 		ManualResetRecommended: st.IdentityFailureStreak >= identityFailureThreshold || st.LastIdentityFailureKind == "device_rejected",
+		TTReqPresent:           p.TTReq != "",
+		DeviceTokenPresent:     p.DeviceToken != "",
+		StoreRegion:            p.StoreRegion,
+		AutoRotatedAt:          c.lastAutoRotationAtMs.Load(),
+		AutoRotations:          c.autoRotationCount(),
+		AutoRotateEnabled:      c.autoRotate.Load(),
 	}, nil
 }

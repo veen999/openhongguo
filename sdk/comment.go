@@ -40,22 +40,13 @@ func (c *Client) CommentList(ctx context.Context, episodeID, seriesID string, op
 		if opts.DurationMs < 0 {
 			return nil, fmt.Errorf("invalid duration")
 		}
-		body, err := protocol.CommentListBody(episodeID, seriesID, opts.StartOffsetMs, opts.DurationMs, opts.Cursor)
-		if err != nil {
-			return nil, err
-		}
 		p, err := c.ensureSearchGuest(ctx)
 		if err != nil {
 			return nil, err
 		}
-		path := fmt.Sprintf(protocol.PathCommentList, episodeID)
-		ticket := c.clock().UnixMilli()
-		rawQuery, headers := sign.SignPOST(path, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, body, nil)
-		raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+path+"?"+rawQuery, anonymousHeaders(c, p, ticket, headers), body)
-		if err != nil {
-			return nil, err
-		}
-		res, err := protocol.ParseCommentList(raw, opts.StartOffsetMs)
+		// commentWindow 含弹幕专用身份优选：主身份落低产采样桶时
+		// 首窗自动试备选身份并持久化高产者（见 danmaku_identity.go）。
+		res, err := c.commentWindow(ctx, p, episodeID, seriesID, opts)
 		if err != nil {
 			return nil, err
 		}

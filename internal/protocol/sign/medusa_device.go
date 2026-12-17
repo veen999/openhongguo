@@ -45,9 +45,9 @@ var (
 )
 
 type medusaDeviceShape struct {
-	InstallMillis                            int64
-	StorageGB, StorageFreeGB                 float32
-	MemoryGB, MemoryFreeGB                   float32
+	InstallMillis            int64
+	StorageGB, StorageFreeGB float32
+	MemoryGB, MemoryFreeGB   float32
 }
 
 // medusaShapeOf derives one device's plausible storage, memory and

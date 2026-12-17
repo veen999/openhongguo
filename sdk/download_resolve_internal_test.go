@@ -1,8 +1,7 @@
 package sdk
 
-// 下载取址内部测试：目录形状身份播放与下载取址都是一致形状
-// 的 player 通道（/novel/player/video_model/v1/）在链首，首发
-// 命中零浪费；videoModelV5 overlay 降尾部不再每集白打。
+// 下载取址内部测试：动态序（首选最前、AB 定链首）
+// 2026-12-16）；videoModelV5 overlay 降尾部不再每集白打。
 
 import (
 	"context"
@@ -33,6 +32,9 @@ func (s *playerOnlyStubTransport) Do(_ context.Context, req *Request) (*Response
 
 func playerOnlyClient(t *testing.T, stub *playerOnlyStubTransport) *Client {
 	t.Helper()
+	old := docV5RetryDelay
+	docV5RetryDelay = 0
+	t.Cleanup(func() { docV5RetryDelay = old })
 	c, err := NewClient(Options{
 		Transport:    stub,
 		ProfileStore: &identityTestStore{p: legacyProfile()},
@@ -44,9 +46,9 @@ func playerOnlyClient(t *testing.T, stub *playerOnlyStubTransport) *Client {
 	return c
 }
 
-// TestDownloadResolvePlayerChannelFirst 下载取址第一请求就是
-// player 通道且一次命中，不再逐集烧 overlay 空返。
-func TestDownloadResolvePlayerChannelFirst(t *testing.T) {
+// TestDownloadResolveDynamicOrder 下载取址动态序
+// 两发空返后 player 次之命中，不逐集烧 overlay 空返。
+func TestDownloadResolveDynamicOrder(t *testing.T) {
 	stub := &playerOnlyStubTransport{}
 	c := playerOnlyClient(t, stub)
 	pb, err := c.resolvePlaybackChain(
@@ -58,14 +60,14 @@ func TestDownloadResolvePlayerChannelFirst(t *testing.T) {
 	}
 	stub.mu.Lock()
 	defer stub.mu.Unlock()
-	if len(stub.paths) != 1 || !strings.Contains(stub.paths[0], "channel=xiaomi_8662_64") {
-		t.Fatalf("requests = %v, want exactly one player request first", stub.paths)
+	if len(stub.paths) != 1 || !strings.Contains(stub.paths[0], "/novel/player/video_model/v1/") {
+		t.Fatalf("requests = %v, want player first (shape order, no config/preferred)", stub.paths)
 	}
 }
 
-// TestPlaybackResolvePlayerFirstCatalog 目录形状身份播放取址
-// player 在链首，一次命中，不先打 overlay 空返。
-func TestPlaybackResolvePlayerFirstCatalog(t *testing.T) {
+// TestPlaybackResolveDynamicOrderCatalog 目录形状身份播放取址
+// 形状序 player 首发命中。
+func TestPlaybackResolveDynamicOrderCatalog(t *testing.T) {
 	stub := &playerOnlyStubTransport{}
 	c := playerOnlyClient(t, stub)
 	pb, err := c.resolvePlaybackChain(
@@ -77,7 +79,7 @@ func TestPlaybackResolvePlayerFirstCatalog(t *testing.T) {
 	}
 	stub.mu.Lock()
 	defer stub.mu.Unlock()
-	if len(stub.paths) != 1 || !strings.Contains(stub.paths[0], "channel=xiaomi_8662_64") {
-		t.Fatalf("requests = %v, want exactly one player request first", stub.paths)
+	if len(stub.paths) != 1 || !strings.Contains(stub.paths[0], "/novel/player/video_model/v1/") {
+		t.Fatalf("requests = %v, want player first (shape order, no config/preferred)", stub.paths)
 	}
 }

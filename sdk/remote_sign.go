@@ -269,6 +269,8 @@ func (c *Client) localChannelsAlive(ctx context.Context, episodeID string) bool 
 	defer cancel()
 	probeCtx = withResignBypass(probeCtx)
 	probeCtx = withLocalConfirm(probeCtx)
+	// 探活不换身份（身份复用）：全空只记本地不可用判定，
+	// 轮换只由前台取址连续多轮全空触发。
 	pb, err := c.playbackIdentity(probeCtx)
 	if err != nil {
 		return false
@@ -461,7 +463,7 @@ type fridaServiceProfile struct {
 // fridaIdentityKeys 是服务方客户端从 /info 档案里采纳的身份字段全集，
 // 与其 IDENTITY_KEYS 一致：档案里的其他字段不进查询串。
 var fridaIdentityKeys = []string{
-	"device_id", "iid", "cdid", "openudid", "ac", "channel", "aid", "app_name",
+	"device_id", "iid", "cdid", "klink_egdi", "openudid", "ac", "channel", "aid", "app_name",
 	"version_code", "version_name", "manifest_version_code", "update_version_code",
 	"pv_player", "device_platform", "os", "os_api", "os_version", "ssmix",
 	"device_type", "device_brand", "language", "resolution", "dpi", "host_abi",

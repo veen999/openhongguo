@@ -263,7 +263,10 @@ func anonymousHeaders(c *Client, p *DeviceProfile, ticket int64, headers map[str
 	if p != nil && p.StoreRegionSrc != "" {
 		headers["x-tt-store-region-src"] = p.StoreRegionSrc
 	}
-	if p != nil && p.DeviceToken != "" {
+	// x-tt-dt 出示注册下发的真实 device_token（官方 bdinstall
+	// 口径，2026-12-16 官方对齐；此前按 hongguoTV 恒空）。
+	headers["x-tt-dt"] = ""
+	if p != nil {
 		headers["x-tt-dt"] = p.DeviceToken
 	}
 	if p != nil && p.TTReq != "" {

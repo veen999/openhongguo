@@ -310,8 +310,9 @@ var methods = map[string]method{
 		}
 		return c.CategoryLanding(ctx, id, o)
 	},
-	// 第二参可选 PlaybackOptions（{"for_download":true} 为下载取址，
-	// 一致形状通道优先）；缺省与旧调用完全一致。
+	// 第二参可选 PlaybackOptions（{"for_download":true} 为下载取址；
+	// {"speculative":true} 为预加载投机取址，单遍不轮换）；
+	// 缺省与旧调用完全一致。
 	"resolvePlayback": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
 		var id string
 		var opts sdk.PlaybackOptions
@@ -436,6 +437,14 @@ var methods = map[string]method{
 	},
 	"identityHealth": func(ctx context.Context, c *sdk.Client, _ []json.RawMessage) (any, error) {
 		return c.IdentityHealth(ctx)
+	},
+	"setAutoRotateIdentity": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
+		var enabled bool
+		if err := arg(a, 0, &enabled); err != nil {
+			return nil, err
+		}
+		c.SetAutoRotateIdentity(enabled)
+		return nil, nil
 	},
 }
 

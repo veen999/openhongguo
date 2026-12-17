@@ -68,8 +68,9 @@ var (
 // the ticket hunt below advances ts/_rticket until the digest lands
 // there — signRequest's own hunt targets the legacy branch and its
 // helios/gorgon are the older generation, so this signer assembles
-// the query and headers itself (no x-gorgon: both current-era
-// constructions either omit it or use the newer generation).
+// the query and headers itself, with the v04.10.03-generation
+// x-gorgon (08/00 flags) and the emulator-layout medusa whose f13
+// tail is the PLAYER variant (see hashF13Player).
 func SignPlaybackPOST(path string, pairs [][2]string, nowMillis int64, id V5Identity, body []byte, entropy *Entropy) (string, map[string]string) {
 	ent := Entropy{}
 	if entropy != nil {
@@ -119,10 +120,13 @@ func SignPlaybackPOST(path string, pairs [][2]string, nowMillis int64, id V5Iden
 		"x-khronos":                 strconv.FormatUint(uint64(khronos), 10),
 		"x-argus":                   argusHeader(query, bodyMD5, khronos, randUint32(), aid, queryValue(query, "device_id"), queryValue(query, "iid")),
 		"x-ladon":                   ladonHeader(khronos, randUint32(), aid),
+		"x-gorgon":                  xGorgonVariant(query, body, len(body) > 0, khronos, ent.GorgonRandom, 0x040a0300, 0x08, 0x00),
 		"x-helios":                  assembleHeliosV5(khronos, ent.HeliosRandom),
-		"x-medusa":                  assembleMedusaV5(query, body, khronos, id, ent),
+		"x-medusa":                  assembleMedusaV5Player(query, body, khronos, id, ent),
 		"x-tt-dt":                   "",
-		"Content-Type":              "application/json; charset=UTF-8",
+		// 线上实际值小写 utf-8（当前发放世代 PLAYER 的请求体
+		// media type 覆盖签名头的大写写法，2026-12-15 对照）。
+		"Content-Type": "application/json; charset=utf-8",
 	}
 	if len(body) > 0 {
 		sum := md5Raw(body)

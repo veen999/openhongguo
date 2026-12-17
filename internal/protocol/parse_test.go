@@ -429,8 +429,14 @@ func TestRegisterEnvelopeIsPortableTTData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(body) != string(again) {
-		t.Fatal("register body is not deterministic for a fixed identity")
+	// The tt-data envelope draws a fresh random 32-byte prefix per
+	// registration (official/TV construction), so identical plaintext
+	// must not produce identical wire bytes or a shared fingerprint.
+	if string(body) == string(again) {
+		t.Fatal("register body is deterministic; ttEncrypt prefix must be random per envelope")
+	}
+	if len(body) != len(again) {
+		t.Fatalf("register body length changed between envelopes: %d vs %d", len(body), len(again))
 	}
 	plain, err := BuildBootstrapPlaintext(registerHeader(RegisterIdentity{OAID: "33333333-3333-4333-8333-333333333333"}, fixtureTime()), fixtureTime())
 	if err != nil {

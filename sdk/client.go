@@ -24,7 +24,7 @@ import (
 
 const (
 	defaultAPIOrigin      = "https://" + protocol.APIHost
-	defaultRegisterOrigin = "https://" + protocol.RegisterHost
+	defaultRegisterOrigin = "https://" + protocol.RegisterHostOfficial
 	// defaultDistributionOrigin 承载 /reading/distribution/ 和 activity_api。
 	defaultDistributionOrigin = "https://" + protocol.DistributionHost
 )
@@ -59,6 +59,7 @@ type Client struct {
 	// statePersistMu/Timer 防抖保存通道健康与本地判定。
 	statePersistMu    sync.Mutex
 	statePersistTimer *time.Timer
+	trustChainTimer   *time.Timer
 	// lastLocalProbeAtMs 是上次后台本地探测开始时刻（持久化），
 	// 限制探测频率，冷启动不齐射、不反复扫通道。
 	lastLocalProbeAtMs atomic.Int64
@@ -135,6 +136,25 @@ type Client struct {
 	// 平台逐通道开关发放，取址链按它跳过已知不发放的通道、优先用
 	// 最近成功的通道，不再每次从链首白试死通道。
 	channels channelHealth
+	// autoRotate 是自动身份轮换开关（默认开，2026-12-16 用户
+	// 批准；见 rotation.go）。rotationMu 保护轮换计数与冷却；
+	// lastAutoRotationAtMs 供界面提示「本地身份已自动轮换」。
+	autoRotate             atomic.Bool
+	rotationMu             sync.Mutex
+	rotationAllEmptyStreak int
+	rotationCooldownUntil  time.Time
+	rotationCount          int
+	lastAutoRotationAtMs   atomic.Int64
+	// quotaSpent 是已废除的配额预轮换标记，仅为档案兼容保留：
+	// 永不置 true（PLAYER 成功也不标记），装载恒 false。
+	quotaSpent atomic.Bool
+	// probeIdentityMu 串行化本地/unidbg 并行检测的身份使用：两行
+	// 共用同一匿名身份，本地行自动轮换会换掉 unidbg 行正在用的
+	// 身份、互相烧配额（2026-12-16 用户实报 unidbg 假阴性）。
+	// 界面三行仍并行转圈，frida 异身份不参与。
+	probeIdentityMu sync.Mutex
+	// danmakuMu 串行化弹幕专用身份优选搜索，避免并发集数重复注册。
+	danmakuMu sync.Mutex
 }
 
 // NewClient 根据 opts 创建客户端。Transport 和 ProfileStore 必填；
@@ -170,8 +190,8 @@ func NewClient(opts Options) (*Client, error) {
 	if attempts <= 0 {
 		attempts = 1
 	}
-	// Options.DeviceResets 已废弃并忽略：自动换身份按用户规则
-	// 彻底移除，任何取值都不会触发自动注册。
+	// Options.DeviceResets 已废弃并忽略；自动轮换看
+	// AutoRotateIdentity（nil 默认开）。
 	_ = opts.DeviceResets
 	probation := opts.ProbationWindow
 	if probation == 0 {
@@ -199,6 +219,7 @@ func NewClient(opts Options) (*Client, error) {
 		logger:         opts.Logger, clock: opts.Clock,
 		apiOrigin: api, registerOrigin: reg, distOrigin: dist,
 	}
+	c.autoRotate.Store(opts.AutoRotateIdentity == nil || *opts.AutoRotateIdentity)
 	// 远程计算-unidbg 的传输层重签（见 resign_transport.go）：包在最外
 	// 层，按客户端当前实际生效方式逐请求决定是否重签，非 unidbg 时
 	// 透传；内层是上面的最终传输（配置了 SignerURL 时即上游的远程
@@ -426,13 +447,17 @@ func (c *Client) ensureSearchGuest(ctx context.Context) (*DeviceProfile, error) 
 }
 
 // newIdentityDevice 是首次注册/手动重置时新身份的设备画像：
-// 目录注册形状的默认画像（model.DefaultDevice，Xiaomi 14），
+// TV 注册形状的默认画像（model.DefaultDevice，Xiaomi 14），
 // 与注册体、目录查询和 UA 同源；调用方显式指定时用其设备。
 func (c *Client) newIdentityDevice() model.Device {
 	return c.device
 }
 
 func (c *Client) loadOrRegister(ctx context.Context) (*DeviceProfile, error) {
+	// 检测隔离副本：直接用副本，不读/写正式档案、不装载状态。
+	if p := probeProfile(ctx); p != nil {
+		return p, nil
+	}
 	c.guestMu.Lock()
 	defer c.guestMu.Unlock()
 	p, err := c.profileStore.Load(ctx)
@@ -456,6 +481,10 @@ func (c *Client) loadOrRegister(ctx context.Context) (*DeviceProfile, error) {
 				return nil, err
 			}
 		}
+		// applog 信任链恢复节拍延迟调度（不阻断业务请求）：
+		// 6h 同身份续期、app_alert_check 15 分钟节流、app_log
+		// session 60 秒节流、log_settings 6 小时。
+		c.scheduleTrustChainLocked()
 		c.hydrateIdentityStateLocked(p)
 		return p, nil
 	}
@@ -538,7 +567,8 @@ func randInt64() (int64, error) {
 func (c *Client) identity(p *DeviceProfile) protocol.SearchIdentity {
 	return protocol.SearchIdentity{
 		DeviceID: p.DeviceID, InstallID: p.InstallID, CDID: p.CDID, OpenUDID: p.OpenUDID,
-		Device: c.deviceOf(p),
+		KlinkEgdi: p.KlinkEgdi,
+		Device:    c.deviceOf(p),
 	}
 }
 

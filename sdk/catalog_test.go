@@ -460,7 +460,7 @@ func assertAnonymousWire(t *testing.T, seen []captured) {
 			}
 		case protocol.PathPlayback:
 			played = true
-			// 目录形状身份链首是 player 通道：目录画像呈现
+			// player 通道：目录画像呈现
 			// （非 Redmi overlay），签名头齐全。
 			if hit.Header.Get("x-medusa") == "" || hit.Header.Get("x-khronos") == "" ||
 				hit.Header.Get("x-helios") == "" || hit.Header.Get("x-ss-stub") == "" {
@@ -472,8 +472,9 @@ func assertAnonymousWire(t *testing.T, seen []captured) {
 			}
 		case protocol.PathPlaybackMobileV5:
 			played = true
-			// playerv1 通道：gzip 压缩体 + v04.10.03 InPlace 签名
-			// （medusa/khronos/helios 三件套 + stub，无 gorgon）。
+			// docV5 次位（与 playerV1 同路径）：gzip 压缩体 +
+			// PlaybackV5Signer 签名（medusa/khronos/helios
+			// 三件套 + stub），74332/nh_main 画像。
 			if hit.Header.Get("Content-Encoding") != "gzip" {
 				t.Fatal("playerv1 body not gzipped")
 			}
@@ -481,8 +482,8 @@ func assertAnonymousWire(t *testing.T, seen []captured) {
 				t.Fatal("playerv1 signature missing")
 			}
 			q, _ := url.ParseQuery(hit.RawQuery)
-			if q.Get("version_code") != protocol.PlaybackV041003VersionCode {
-				t.Fatalf("playerv1 version = %s", q.Get("version_code"))
+			if q.Get("version_code") != protocol.PlaybackVersionCode || q.Get("app_name") != protocol.DocV5AppName {
+				t.Fatalf("docv5 version/app_name = %s/%s", q.Get("version_code"), q.Get("app_name"))
 			}
 		case protocol.PathPlaybackMulti, fmt.Sprintf(protocol.PathPlaybackMultiV2Fmt, "default"):
 			played = true
@@ -1470,7 +1471,7 @@ func TestDeviceIsRegisteredStoredAndPresented(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantUA := "com.phoenix.read/74516 (Linux; U; Android 11; zh_CN; 21051182C; Build/RKQ1.200826.002; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)"
-	wantRegisterUA := wantUA // 目录注册形状：注册 UA 与目录请求同为 74516 Cronet 形
+	wantRegisterUA := "com.phoenix.read/73932 (Linux; U; Android 11; zh_CN; 21051182C; Build/RKQ1.200826.002; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)" // TV 注册形状：注册 UA 为 73932
 	if reqs[0].path != protocol.PathRegister || reqs[0].ua != wantRegisterUA {
 		t.Fatalf("register = %+v", reqs[0])
 	}

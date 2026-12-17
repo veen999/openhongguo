@@ -4,11 +4,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/rand"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -19,31 +18,29 @@ import (
 	"github.com/beilunyang/openhongguo/sdk/model"
 )
 
-// readingRequestTicket is this process's x-reading-request value: the
-// shipped client's response-integrity interceptor (SecurityHelper)
-// stamps every RPC request with "<process start millis>-<random int>"
-// and the server echoes it in x-reading-response. One value per
-// process, generated once.
-var readingRequestTicket = func() string {
-	var b [4]byte
-	_, _ = rand.Read(b[:])
-	n := int64(int32(binary.BigEndian.Uint32(b[:])))
-	if n < 0 {
-		n = -n
-	}
-	return fmt.Sprintf("%d-%d", time.Now().UnixMilli(), n)
-}()
-
 // PlaybackOptions 预留给码流规格或接口的选择。
 // 第二阶段按服务端下发的原样解析模型，由调用方挑选流。
 type PlaybackOptions struct {
-	// ForDownload 表示这次取址是为下载传输拿链接：取址链把与注册
-	// 形状一致的 player 通道提到链首。统一身份是目录形状注册的，
-	// videomodelv5 等 overlay 通道对它长期空返（每集白烧数秒才轮到
-	// player），且 overlay 通道发放的链接在 CDN 侧配额更紧、易撞
-	// 突发限速；player 通道按目录画像原样呈现，发放快、链接等级
-	// 与身份一致。播放取址不设此项，链序不变。
+	// ForDownload 表示这次取址是为下载传输拿链接：与播放
+	// 同动态序（首选最前、AB 定链首）。
+	// videomodelv5 等 overlay 通道对目录身份长期空返且发放
+	// 链接 CDN 配额更紧；player 按目录画像呈现、链接等级
+	// 与身份一致。有效首选仍最前。
 	ForDownload bool `json:"for_download,omitempty"`
+	// Speculative 表示投机取址（预加载后续集/详情页预热/
+	// 下一季预热）：只跑单遍取址链、失败即返，永不轮换身份、
+	// 不重试、不远程兜底、不累计身份异常。预加载失败不该换
+	// 掉正在播的身份或烧注册；用户真正切到该集时前台取址
+	// （Speculative=false）再走完整编排（连续多轮全空才
+	// 被动轮换）。
+	Speculative bool `json:"speculative,omitempty"`
+	// RefreshModel 绕过 SDK 播放模型缓存（media_batch.go）强制
+	// 现场取址，并以新模型替换缓存：流地址已失效/被 CDN 拒绝时
+	// 的重取址必须带它，否则会拿回同一份坏地址。普通前台取址
+	// 不带：批量预取（current+next）与投机取址写入的未过期模型
+	// 直接复用，切集零请求；单集现场取址本身不写缓存，检测/
+	// 轮换/手动重置后的取址语义不变。
+	RefreshModel bool `json:"refresh_model,omitempty"`
 }
 
 // ResolvePlayback 加载一集的播放模型：各清晰度的地址、编码和码率。
@@ -54,15 +51,31 @@ type PlaybackOptions struct {
 // 模型携带的是包装后的密钥材料（Playback.KeyMaterial），从不包含内容密钥本身、
 // 分片校验数据或解密后的媒体。
 func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, opts PlaybackOptions) (*model.Playback, error) {
+	// 模型缓存只收批量预取与投机取址的模型（见 media_batch.go）：
+	// 预取窗口（current+next）一次 multi 拿回多集，切到后续集时
+	// 这里直接命中、零请求；过期（ExpiresAt 前留余量）即淘汰
+	// 现场重取。RefreshModel 强制绕过并替换。
+	if !opts.RefreshModel {
+		if cached := c.cachedPlaybackModel(episodeID); cached != nil {
+			return cached, playbackModelErr(cached)
+		}
+	} else {
+		c.evictPlaybackModel(episodeID)
+	}
 	playback, err := c.resolvePlaybackOnce(ctx, episodeID, opts)
 	if playback != nil {
+		if opts.Speculative || opts.RefreshModel {
+			c.storePlaybackModel(episodeID, playback)
+		}
 		c.noteIdentitySuccess(ctx, "playback_empty", "device_rejected")
 		return playback, err
 	}
-	// 整轮播放全空只累计身份异常、达到阈值提示用户手动重置；
-	// 绝不自动换身份。frida 方式用的是服务方身份，其失败不
-	// 归咎于本机统一身份。
-	if c.signingMode() != SigningModeFrida {
+	// 整轮播放全空累计身份异常；自动轮换已在本地取址编排内
+	// 处理（rotation.go），走到这里仍失败才按阈值提示手动重
+	// 置。frida 方式用的是服务方身份，其失败不归咎于本机身
+	// 份。投机取址失败不累计：预加载单遍全空不证明身份坏，
+	// 更不该触发手动重置提示。
+	if !opts.Speculative && c.signingMode() != SigningModeFrida {
 		if kind, definitive, counts := classifyIdentityFailure(err, identityPolicyPlayback); counts {
 			if c.noteIdentityFailure(ctx, kind, definitive) {
 				return nil, &manualResetRecommendedError{err: err}
@@ -73,10 +86,57 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, opts Pla
 }
 
 func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts PlaybackOptions) (*model.Playback, error) {
+	// 投机取址（预加载/预热）：单遍取址链、失败即返。永不轮换
+	// 身份、不重试、不远程兜底——预加载全空换掉正在播的身份
+	// 正是每集轮换的来源之一；切集时前台取址再走完整编排。
+	// 本地锚点且判定未确认不可用时单遍本地链（绕过重签、判定
+	// 未确认时限时，与前台同口径）；判定确认不可用或远程锚点
+	// 时按生效方式单遍。
+	if opts.Speculative {
+		if c.signingMode() == SigningModeLocal {
+			if verdict, fresh := c.localVerdictFresh(); !fresh || verdict != localVerdictDown {
+				playCtx := withResignBypass(ctx)
+				var cancel context.CancelFunc
+				if !fresh || verdict != localVerdictAlive {
+					playCtx, cancel = context.WithTimeout(playCtx, localPlayAttemptTimeout)
+					defer cancel()
+				}
+				playback, err, _ := c.resolveLocalWithRotation(ctx, func() (*model.Playback, error, bool) {
+					return c.resolvePlaybackChainOutcome(playCtx, episodeID, SigningModeLocal, opts)
+				}, false)
+				if playback != nil {
+					c.noteResolveSuccess(SigningModeLocal, episodeID)
+				}
+				return playback, err
+			}
+		}
+		mode := c.effectiveSigningMode()
+		playback, err := c.resolvePlaybackChain(ctx, episodeID, mode, opts)
+		if playback != nil && mode == SigningModeLocal {
+			c.noteResolveSuccess(mode, episodeID)
+		}
+		return playback, err
+	}
 	// 锚点不是本地（用户选了远程）：按生效方式直跑全链，无策略层。
+	// 失败隔几秒重试一次（与本地锚点同口径）：发放是逐通道间歇
+	// 相位，单遍全空不等于方式不可用（2026-12-15 用户实报远程
+	// 锚点播放看不到重试）。身份被确定拒绝不重试——unidbg 与
+	// 本地共用同一身份，换签名救不了；frida 异身份拒绝同理不
+	// 靠重试解决。
 	if c.signingMode() != SigningModeLocal {
 		mode := c.effectiveSigningMode()
 		playback, err := c.resolvePlaybackChain(ctx, episodeID, mode, opts)
+		if playback != nil {
+			c.noteResolveSuccess(mode, episodeID)
+			return playback, err
+		}
+		if errors.Is(err, ErrDeviceRejected) || ctx.Err() != nil {
+			return playback, err
+		}
+		if waitErr := sleepContext(ctx, localRetryDelay); waitErr != nil {
+			return playback, err
+		}
+		playback, err = c.resolvePlaybackChain(ctx, episodeID, mode, opts)
 		if playback != nil {
 			c.noteResolveSuccess(mode, episodeID)
 		}
@@ -93,67 +153,51 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 		}
 		// 本地重试必须绕过传输层重签：生效方式此刻是 unidbg，不
 		// 绕过的话「本地」请求会被远程签名顶替，测的根本不是本地。
-		boxCtx, cancel := context.WithTimeout(withResignBypass(ctx), localPlayAttemptTimeout)
-		playback, err = c.resolvePlaybackChain(boxCtx, episodeID, SigningModeLocal, opts)
-		cancel()
+		// 补试失败隔几秒再重试本地一次（与本地锚点同口径）：判定
+		// Down 期间发放相位可能已翻转，单遍补试全空不等于本地
+		// 仍不可用。身份被确定拒绝不重试。
+		tryLocal := func() (*model.Playback, error, bool) {
+			boxCtx, cancel := context.WithTimeout(withResignBypass(ctx), localPlayAttemptTimeout)
+			defer cancel()
+			return c.resolvePlaybackChainOutcome(boxCtx, episodeID, SigningModeLocal, opts)
+		}
+		// 补试走轮换编排：连续多轮全空才被动轮换（身份复用），
+		// 判定 Down 不再是死等。
+		playback, err, _ = c.resolveLocalWithRotation(ctx, tryLocal, true)
 		if playback != nil {
 			c.noteResolveSuccess(SigningModeLocal, episodeID)
 		}
 		return playback, err
 	}
 	// 判定「可用」：本地全链（不限时，可用判定下通道应快速发放）。
-	// 判定未知/过期：本地限时一试——死时段全链长尾被 20 秒封顶，
-	// 试用期等慢恢复不在播放路径上等，交给后台复核养判定。
+	// 判定未知/过期：本地限时一试——死时段全链长尾被 20 秒封顶。
+	// 本地编排（resolveLocalWithRotation）：整链 → 纯空同身份
+	// 再跑一轮，连续 >=2 轮纯空才被动轮换（至多 5 次，身份
+	// 复用）；明确错误隔几秒重试一次、身份拒绝不轮换。仍失败才 unidbg
+	// 兜底（本地重试优先、远程只兜底，2026-12-13 用户裁定；临时
+	// 判定翻转带迟滞，见下方）。
 	verdict, fresh := c.localVerdictFresh()
-	playCtx := ctx
-	var cancel context.CancelFunc
-	if !fresh || verdict != localVerdictAlive {
-		playCtx, cancel = context.WithTimeout(ctx, localPlayAttemptTimeout)
+	attemptLocal := func() (*model.Playback, error, bool) {
+		// 本地链必须绕过传输层重签：生效方式可能已被策略层翻到
+		// unidbg（判定过期但生效未切回），不绕过的话「本地」请求
+		// 会被远程签名顶替，轮换判定也测的不是本地。
+		playCtx := withResignBypass(ctx)
+		var cancel context.CancelFunc
+		if !fresh || verdict != localVerdictAlive {
+			playCtx, cancel = context.WithTimeout(playCtx, localPlayAttemptTimeout)
+			defer cancel()
+		}
+		return c.resolvePlaybackChainOutcome(playCtx, episodeID, SigningModeLocal, opts)
 	}
-	playback, err := c.resolvePlaybackChain(playCtx, episodeID, SigningModeLocal, opts)
-	if cancel != nil {
-		cancel()
-	}
+	playback, err, _ := c.resolveLocalWithRotation(ctx, attemptLocal, true)
 	if playback != nil {
 		c.noteResolveSuccess(SigningModeLocal, episodeID)
 		return playback, err
 	}
-	// 身份被确定拒绝时 unidbg 与本地共用同一匿名身份，换签名救不
-	// 了，再跑一遍远程整链只是给身份加压：直接上抛，由身份守卫
-	// 累计并引导用户手动重置，不误标「本地算法不可用」。
 	if errors.Is(err, ErrDeviceRejected) {
 		return nil, err
 	}
-	// 本地这次没拿到：本地重试优先、远程只兜底（2026-12-13 用户
-	// 裁定）。unidbg 与本地共用同一匿名身份，身份限发时远程一样
-	// 空返、只多打一轮整链给身份加压，救不了最常见的失败；它真
-	// 能救的只有本地签名/通道问题。所以先隔几秒重试本地一次
-	// （抖动与短限发大多这步就过），重试仍失败才让 unidbg 顶一
-	// 次。临时判定与生效方式翻转带迟滞：单轮（重试+兜底都走完
-	// 仍算一轮）本地失败远程成功只静默顶上、不翻转不弹窗，连
-	// 续两轮才落临时判定正式切远程——旧实现一次抖动就弹「本地
-	// 计算不可用」、恢复探测探活后又弹「已恢复」，本地其实一直
-	// 没坏（2026-12-13 用户实报误报）。双失败不翻转、不毒化判
-	// 定，只触发后台完整复核（冷却门控）定判定；本地成功清零
-	// 连击（noteResolveSuccess）。不在播放路径上做多通道复核。
 	localErr := err
-	if ctx.Err() != nil {
-		return nil, localErr
-	}
-	if waitErr := sleepContext(ctx, localRetryDelay); waitErr != nil {
-		return nil, localErr
-	}
-	retryCtx, retryCancel := context.WithTimeout(ctx, localPlayAttemptTimeout)
-	playback, err = c.resolvePlaybackChain(retryCtx, episodeID, SigningModeLocal, opts)
-	retryCancel()
-	if playback != nil {
-		c.noteResolveSuccess(SigningModeLocal, episodeID)
-		return playback, err
-	}
-	if errors.Is(err, ErrDeviceRejected) {
-		return nil, err
-	}
-	localErr = err
 	if ctx.Err() != nil {
 		return nil, localErr
 	}
@@ -184,12 +228,19 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 }
 
 // resolvePlaybackChain 按给定计算方式跑一遍完整取址链：远程方式先行
-// 远程签名取址、本地全链兜底；本地方式只跑本地全链。整条链
-// 共用同一台持久化统一身份：通道全空只换路由/记健康，绝不
-// 丢弃身份、绝不重新注册；是否重置由用户决定。
+// 远程签名取址、本地全链兜底；本地方式只跑本地全链。单遍链
+// 共用同一台持久化统一身份：通道全空只换路由/记健康；是否
+// 轮换身份由策略层决定（连续 >=2 轮纯空才轮换，rotation.go）。
 func (c *Client) resolvePlaybackChain(ctx context.Context, episodeID string, mode int32, opts PlaybackOptions) (*model.Playback, error) {
+	playback, err, _ := c.resolvePlaybackChainOutcome(ctx, episodeID, mode, opts)
+	return playback, err
+}
+
+// resolvePlaybackChainOutcome 同 resolvePlaybackChain，额外报告
+// 本轮是否整链纯空发放（自动轮换的触发判据，见 rotation.go）。
+func (c *Client) resolvePlaybackChainOutcome(ctx context.Context, episodeID string, mode int32, opts PlaybackOptions) (*model.Playback, error, bool) {
 	if !validID(episodeID) {
-		return nil, fmt.Errorf("invalid episode ID")
+		return nil, fmt.Errorf("invalid episode ID"), false
 	}
 	// frida 方式（服务自带身份）先走远程签名取址（见 remote_sign.go）：
 	// 取到模型即返回；远程失败先记下原因，本地链照常兜底，本地也
@@ -199,7 +250,7 @@ func (c *Client) resolvePlaybackChain(ctx context.Context, episodeID string, mod
 	var remoteErr error
 	if mode == SigningModeFrida {
 		if playback, err := c.resolvePlaybackViaRemoteMode(ctx, episodeID, mode); playback != nil {
-			return playback, err
+			return playback, err, false
 		} else if err != nil {
 			remoteErr = err
 		}
@@ -222,6 +273,12 @@ func (c *Client) resolvePlaybackChain(ctx context.Context, episodeID string, mod
 	c.channels.dropPersonaPreferred(registrationOf(pb))
 	order := resolveChainOrder(registrationOf(pb), plan.preferred, plan.preferredConfig, c.configPlaybackPath(), opts.ForDownload)
 	attempts := map[string]func() (*model.Playback, error){
+		channelDocV5: func() (*model.Playback, error) {
+			if pbErr != nil {
+				return nil, nil
+			}
+			return c.resolvePlaybackViaDocV5(ctx, pb, episodeID)
+		},
 		channelVideoModelV5: func() (*model.Playback, error) {
 			if pbErr != nil {
 				return nil, nil
@@ -258,6 +315,30 @@ func (c *Client) resolvePlaybackChain(ctx context.Context, episodeID string, mod
 		channelTab: func() (*model.Playback, error) {
 			return c.resolvePlaybackViaTab(ctx, episodeID)
 		},
+		channelMobileSparse: func() (*model.Playback, error) {
+			if pbErr != nil {
+				return nil, nil
+			}
+			return c.resolvePlaybackViaMobileSparse(ctx, pb, episodeID)
+		},
+		channelLegacyPreload: func() (*model.Playback, error) {
+			if pbErr != nil {
+				return nil, nil
+			}
+			return c.resolvePlaybackViaLegacyScene(ctx, pb, episodeID, "preload")
+		},
+		channelLegacyDefault: func() (*model.Playback, error) {
+			if pbErr != nil {
+				return nil, nil
+			}
+			return c.resolvePlaybackViaLegacyScene(ctx, pb, episodeID, "default")
+		},
+		channelLegacyDetail: func() (*model.Playback, error) {
+			if pbErr != nil {
+				return nil, nil
+			}
+			return c.resolvePlaybackViaLegacyScene(ctx, pb, episodeID, "detail")
+		},
 	}
 	type chainAttempt struct {
 		name string
@@ -269,11 +350,26 @@ func (c *Client) resolvePlaybackChain(ctx context.Context, episodeID string, mod
 	}
 	attempted := map[string]bool{}
 	var lastErr error
+	// allEmpty 跟踪本轮是否整链纯空发放（每条实际尝试的通道都
+	// 回空体/无模型，无传输/业务码等明确错误）：发放是逐通道间
+	// 歇相位，整链空一遍后立刻零等待重扫一遍常能命中刚翻转的
+	// 活通道，不必先等 3 秒重试轮（hongguoTV 机制研究，2026-12-15）。
+	// 有明确错误（身份拒绝/传输/业务码）不重扫——重扫救不了，
+	// 只给身份加压。身份取不到时通道回 (nil, nil) 跳过，同样
+	// 不算空发放、不触发重扫。
+	attemptCount := 0
+	allEmpty := true
 	attempt := func(a chainAttempt) (*model.Playback, error) {
 		attempted[a.name] = true
 		playback, err := c.attemptPlaybackChannel(ctx, a.name, a.fn)
-		if playback == nil && err != nil {
-			lastErr = err
+		if playback == nil {
+			attemptCount++
+			if !isEmptyIssuanceError(err) {
+				allEmpty = false
+			}
+			if err != nil {
+				lastErr = err
+			}
 		}
 		return playback, err
 	}
@@ -282,27 +378,38 @@ func (c *Client) resolvePlaybackChain(ctx context.Context, episodeID string, mod
 			continue
 		}
 		if playback, err := attempt(a); playback != nil {
-			return playback, err
+			return playback, err, false
 		}
 	}
 	// 补试被健康计划跳过的通道；上下文已结束时不再发请求。
-	if ctx.Err() == nil {
+	if ctx.Err() == nil && !isProbeFast(ctx) {
 		for _, a := range chain {
 			if attempted[a.name] {
 				continue
 			}
 			if playback, err := attempt(a); playback != nil {
-				return playback, err
+				return playback, err, false
 			}
 		}
 	}
+	// 整链纯空发放：立刻零等待按同一顺序重扫一遍（只此一次，
+	// 之后才进策略层的 3 秒重试/远程兜底）。frida 远程已明确
+	// 失败时不重扫本地链。
+	if allEmpty && attemptCount > 0 && remoteErr == nil && ctx.Err() == nil && !isProbeFast(ctx) {
+		for _, a := range chain {
+			if playback, err := attempt(a); playback != nil {
+				return playback, err, false
+			}
+		}
+	}
+	pureEmpty := allEmpty && attemptCount > 0 && remoteErr == nil
 	if remoteErr != nil {
-		return nil, remoteErr
+		return nil, remoteErr, false
 	}
 	if lastErr != nil {
-		return nil, lastErr
+		return nil, lastErr, pureEmpty
 	}
-	return nil, ErrAnonymousLimited
+	return nil, ErrAnonymousLimited, pureEmpty
 }
 
 // registrationOf 返回身份的注册形状（无身份/无状态时为空）。
@@ -320,54 +427,34 @@ func catalogShapeRegistration(registration string) bool {
 	return registration != registrationUnifiedEnriched
 }
 
-// resolveChainOrder 定一轮取址的通道顺序。状态机（动态，逐轮
-// 按快照计算；成功/失败的记录见 channel_health.go）：
+// resolveChainOrder 定一轮取址的通道顺序（动态，无写死链首）：
+//  1. 有效首选（最近成功、健康度）排最前面，压过 AB 与形状序。
+//  2. 无有效首选或 AB 配置在首选记录后变化：AB 通道居链首
+//     （V1 无场景段=multi；V2·dr_scene 场景段=docV5，与
+//     playerV1 同路径 multi_video_model/player/v1，选 docV5
+//     复合形状作 AB 通道）。配置变化轮成功者按新配置重记首选。
+//  3. 其余按形状基础序；健康计划另行跳过 down 通道、全 down
+//     整链重探（channel_health.go plan）。下载同序。
 //
-//  1. 有效首选（最近成功通道）排最前面，压过 AB 配置、注册
-//     形状序与下载 player 置前——成功的一定排最前。首选在
-//     每次成功时立即记录并持久化，跨重启、跨播放/下载/检测
-//     共用同一首选。
-//  2. 例外一：AB 配置在首选记录之后变化（configPath 与
-//     preferredConfig 均非空且不同）时，AB 置前重新生效一轮；
-//     该轮成功者按新配置重新记录首选，之后恢复首选最前。
-//     首选记录时无配置（preferredConfig 空，含旧档案存量）不
-//     视为配置变化，首选保持最前，下一次成功补记配置。
-//  3. 例外二：目录形状身份的首选是 videoModelV5（统一前存量，
-//     画像不一致）时首选无效，绝不置前；调用方先
-//     dropPersonaPreferred 清除，下一次成功重新记录。
-//  4. 无有效首选时：AB 配置播放路径置前（V1 → playerV1，
-//     V2 · dr_scene → multiV2）；配置缺失落注册形状序（目录
-//     形状一致通道在前、videoModelV5 殿后；富形状存量经典序
-//     v5 在前）；下载取址在此层把 player 置前。
-//
-// 首选空发放时 recordEmpty 立即撤销首选并标 down 45 秒：本轮
-// 链按快照继续向下、新成功者接任；下一轮无首选落到 AB/形状
-// 序，不留死首选。down 通道常规位置跳过、整轮全灭补试一次，
-// 首选已撤销故不会被跳过逻辑误伤或同轮重复试。
+// 首选空发放立即撤销并标 down，新成功接任。
 func resolveChainOrder(registration, preferred, preferredConfig, configPath string, forDownload bool) []string {
 	var order []string
 	if catalogShapeRegistration(registration) {
-		order = []string{channelPlayer, channelPlayerV1, channelTabMulti, channelMultiV2, channelMulti, channelTab, channelVideoModelV5}
+		order = []string{channelPlayer, channelPlayerV1, channelDocV5, channelTabMulti, channelMobileSparse, channelLegacyPreload, channelMultiV2, channelMulti, channelTab, channelLegacyDefault, channelLegacyDetail, channelVideoModelV5}
 	} else {
-		order = []string{channelVideoModelV5, channelPlayerV1, channelTabMulti, channelPlayer, channelMultiV2, channelMulti, channelTab}
+		order = []string{channelVideoModelV5, channelPlayer, channelPlayerV1, channelDocV5, channelTabMulti, channelMobileSparse, channelLegacyPreload, channelMultiV2, channelMulti, channelTab, channelLegacyDefault, channelLegacyDetail}
 	}
-	moveFront := func(name string) {
+	moveToFront := func(name string) {
 		for i, n := range order {
 			if n == name && i > 0 {
-				order = append([]string{name}, append(order[:i:i], order[i+1:]...)...)
-				return
+				rest := append(order[:i:i], order[i+1:]...)
+				order = append([]string{name}, rest...)
 			}
 		}
 	}
-	configFront := func() {
-		switch configPath {
-		case "V1":
-			moveFront(channelPlayerV1)
-		case "V2 · dr_scene":
-			moveFront(channelMultiV2)
-		}
-	}
-	preferredValid := preferred != "" &&
+	// PLAYER 单次发放永不首选（存量首选也不置前）；videoModelV5
+	// 画像不一致的目录身份同理。
+	preferredValid := preferred != "" && preferred != channelPlayer &&
 		!(catalogShapeRegistration(registration) && preferred == channelVideoModelV5)
 	if preferredValid {
 		known := false
@@ -381,13 +468,15 @@ func resolveChainOrder(registration, preferred, preferredConfig, configPath stri
 	}
 	configChanged := configPath != "" && preferredConfig != "" && configPath != preferredConfig
 	if preferredValid && !configChanged {
-		moveFront(preferred)
+		moveToFront(preferred)
 		return order
 	}
-	if forDownload {
-		moveFront(channelPlayer)
+	switch configPath {
+	case "V1":
+		moveToFront(channelMulti)
+	case "V2 · dr_scene":
+		moveToFront(channelDocV5)
 	}
-	configFront()
 	return order
 }
 
@@ -483,7 +572,7 @@ func (c *Client) videoModelV5Attempt(ctx context.Context, p *DeviceProfile, epis
 		DeviceID: p.DeviceID, VersionName: protocol.PlaybackV041003VersionName,
 		Channel: "update_64", OSVersion: "16", DeviceType: "25053RT47C", DeviceBrand: "Redmi",
 	}
-	rawQuery, headers := sign.SignPlaybackV5Sparse(protocol.PlaybackV5SparsePairs(p.DeviceID, p.InstallID, p.CDID), c.clock().UnixMilli(), id, body, nil)
+	rawQuery, headers := sign.SignPlaybackV5Sparse(protocol.PlaybackV5SparsePairs(p.DeviceID, p.InstallID, p.CDID, p.KlinkEgdi), c.clock().UnixMilli(), id, body, nil)
 	h := make(map[string]string, len(headers)+3)
 	for k, v := range headers {
 		h[k] = v
@@ -491,6 +580,7 @@ func (c *Client) videoModelV5Attempt(ctx context.Context, p *DeviceProfile, epis
 	h["User-Agent"] = protocol.PlaybackV5SparseUserAgent
 	h["Accept"] = "application/json"
 	h["Content-Encoding"] = "gzip"
+	h["x-tt-dt"] = p.DeviceToken // 官方口径：真实 device_token，全通道统一
 	var lastErr error
 	for _, host := range c.videoModelV5HostsForClient() {
 		raw, _, err := c.doRaw(ctx, "POST", host+protocol.PathPlayback+"?"+rawQuery, h, body)
@@ -529,7 +619,11 @@ func (c *Client) videoModelV5Attempt(ctx context.Context, p *DeviceProfile, epis
 // data[<episode>].video_model (finishMobileV5Playback also accepts
 // the older nested layouts).
 func (c *Client) resolvePlaybackViaMobileV5(ctx context.Context, p *DeviceProfile, episodeID string) (*model.Playback, error) {
-	body, err := protocol.PlaybackV5Body(episodeID)
+	rawBody, err := protocol.PlaybackV5Body(episodeID)
+	if err != nil {
+		return nil, err
+	}
+	body, err := officialMixedBody(rawBody)
 	if err != nil {
 		return nil, err
 	}
@@ -545,6 +639,9 @@ func (c *Client) resolvePlaybackViaMobileV5(ctx context.Context, p *DeviceProfil
 	h["User-Agent"] = protocol.PlaybackUserAgent(c.deviceOf(p))
 	h["Accept"] = "application/json; charset=utf-8,application/x-protobuf"
 	h["x-xs-from-web"] = "0"
+	h["cpu_abi"] = "arm64-v8a"
+	h["x-reading-request"] = protocol.ReadingRequestID(ticket, c.randomInt31())
+	h["x-tt-dt"] = p.DeviceToken // 官方口径：真实 device_token，全通道统一
 	raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlaybackV5+"?"+rawQuery, h, body)
 	if err != nil {
 		return nil, err
@@ -567,7 +664,11 @@ func (c *Client) resolvePlaybackViaMobileV5(ctx context.Context, p *DeviceProfil
 // is health-tracked like every other channel, so a dead phase costs
 // one fast attempt.
 func (c *Client) resolvePlaybackViaPlayerV1(ctx context.Context, p *DeviceProfile, episodeID string) (*model.Playback, error) {
-	rawBody, err := protocol.PlaybackV041003Body(episodeID)
+	protocolBody, err := protocol.PlaybackV041003Body(episodeID)
+	if err != nil {
+		return nil, err
+	}
+	rawBody, err := officialMixedBody(protocolBody)
 	if err != nil {
 		return nil, err
 	}
@@ -576,8 +677,11 @@ func (c *Client) resolvePlaybackViaPlayerV1(ctx context.Context, p *DeviceProfil
 		return nil, err
 	}
 	d := c.deviceOf(p)
-	v5id := sign.V5Identity{DeviceID: p.DeviceID, VersionName: protocol.PlaybackV041003VersionName, Channel: d.Channel, OSVersion: d.OSVersion, DeviceType: d.Model}
-	rawQuery, headers, ok := sign.SignPlaybackV5InPlace(protocol.PlaybackV041003Pairs(c.identity(p)), c.clock().UnixMilli(), v5id, body, nil)
+	// DeviceBrand 与 query device_brand 同值：此前 medusa
+	// device 块写死 HONOR、query 是 Xiaomi，画像自相矛盾。
+	v5id := sign.V5Identity{DeviceID: p.DeviceID, VersionName: protocol.PlaybackV041003VersionName, Channel: d.Channel, OSVersion: d.OSVersion, DeviceType: d.Model, DeviceBrand: d.Brand}
+	ticket := c.clock().UnixMilli()
+	rawQuery, headers, ok := sign.SignPlaybackV5InPlace(protocol.PlaybackV041003Pairs(c.identity(p)), ticket, v5id, body, nil)
 	if !ok {
 		return nil, fmt.Errorf("v04.10.03 signing branch unavailable for episode %s", episodeID)
 	}
@@ -588,8 +692,87 @@ func (c *Client) resolvePlaybackViaPlayerV1(ctx context.Context, p *DeviceProfil
 	h["User-Agent"] = protocol.UserAgentCronet(d, protocol.PlaybackV041003VersionCode)
 	h["Accept"] = "application/json; charset=utf-8,application/x-protobuf"
 	h["x-xs-from-web"] = "0"
+	h["cpu_abi"] = "arm64-v8a"
+	h["x-reading-request"] = protocol.ReadingRequestID(ticket, c.randomInt31())
 	h["Content-Encoding"] = "gzip"
+	h["x-tt-dt"] = p.DeviceToken // 官方口径：真实 device_token，全通道统一
 	raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlaybackMobileV5+"?"+rawQuery, h, body)
+	if err != nil {
+		return nil, err
+	}
+	return finishMobileV5Playback(raw, episodeID)
+}
+
+// docV5RetryDelay 是 docV5 通道内空发放后第二发前的等待
+// （doc ResolvePlayback 两次尝试间隔 300ms）。
+var docV5RetryDelay = 300 * time.Millisecond
+
+// resolvePlaybackViaDocV5 是 doc 复合形状通道（无首选时
+// 链首，PLAYER 次之）：POST /novel/player/multi_video_model/player/v1，
+// PlaybackDocV5Pairs（74332、app_name=nh_main、pv_player 等
+// 五字段、iid 在 device_id 前、无 ts），gzip 体
+// （device_level=1、dr_scene=player、disable_digg_stat=false），
+// v04.10.03 世代签名器对 gzip 字节签名（khronos/helios/medusa +
+// x-ss-stub），anonymousHeaders 带 ttreq cookie 回带与官方
+// 拦截器的 x-reading-request，再叠 Accept / x-xs-from-web=0 /
+// Content-Encoding: gzip 与 74332 Cronet UA（UA 覆盖
+// anonymousHeaders 的目录 UA，其余头保留）。
+//
+// 通道内两发（doc ResolvePlayback 的 2 attempts）：第一发
+// mixed key "1004"（doc 抓包原样，漫剧分桶），空发放后等
+// 300ms 第二发换 key "1"（官方普通短剧 ShortSeriesPlay
+// 分桶，doc 写死 1004 是样本偏差）。已知分集 content_type
+// 时直接用其分桶打第一发、第二发换另一键。非空发放错误
+// （传输/业务码/身份拒绝）不重试——换分桶救不了。
+//
+// 机房出口探针 36/36 空（含 doc-exact），本通道是对齐住宅/
+// 设备出口发放的形状，本地无法验证发放，靠健康跟踪与首选
+// 机制在设备上自证（见 probe 记录 Round7）。
+func (c *Client) resolvePlaybackViaDocV5(ctx context.Context, p *DeviceProfile, episodeID string) (*model.Playback, error) {
+	first, second := "1004", "1"
+	if ct := c.episodeContentType(episodeID); ct == model.ContentShortSeries {
+		first, second = "1", "1004"
+	}
+	if isProbeFast(ctx) {
+		return c.docV5Attempt(ctx, p, episodeID, "1")
+	}
+	playback, err := c.docV5Attempt(ctx, p, episodeID, first)
+	if playback != nil || !isEmptyIssuanceError(err) {
+		return playback, err
+	}
+	if waitErr := sleepContext(ctx, docV5RetryDelay); waitErr != nil {
+		return nil, err
+	}
+	return c.docV5Attempt(ctx, p, episodeID, second)
+}
+
+func (c *Client) docV5Attempt(ctx context.Context, p *DeviceProfile, episodeID, mixedKey string) (*model.Playback, error) {
+	protocolBody, err := protocol.PlaybackDocV5Body(episodeID, mixedKey, c.deviceOf(p).DeviceLevel())
+	if err != nil {
+		return nil, err
+	}
+	body, err := officialMixedBodyGzip(protocolBody)
+	if err != nil {
+		return nil, err
+	}
+	ticket := c.clock().UnixMilli()
+	// 签名升 v04.10.03 世代（与 playerV1 同 SignPlaybackV5InPlace
+	// 路径）：旧 playbackSigner 是 v04.06.04 表，配额模型审计
+	// 认定其为 docV5 空返的嫌疑之一。body/query/头集不变，
+	// medusa 内 version_name 与 query 的 7.4.3.32 对齐。
+	d := c.deviceOf(p)
+	v5id := sign.V5Identity{DeviceID: p.DeviceID, VersionName: protocol.PlaybackVersionName, Channel: d.Channel, OSVersion: d.OSVersion, DeviceType: d.Model, DeviceBrand: d.Brand}
+	rawQuery, headers, ok := sign.SignPlaybackV5InPlace(protocol.PlaybackDocV5Pairs(c.identity(p)), ticket, v5id, body, nil)
+	if !ok {
+		return nil, fmt.Errorf("v04.10.03 signing branch unavailable for episode %s", episodeID)
+	}
+	h := anonymousHeaders(c, p, ticket, headers)
+	h["User-Agent"] = protocol.PlaybackUserAgent(c.deviceOf(p))
+	h["Accept"] = "application/json; charset=utf-8,application/x-protobuf"
+	h["x-xs-from-web"] = "0"
+	h["cpu_abi"] = "arm64-v8a"
+	h["Content-Encoding"] = "gzip"
+	raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlaybackDocV5+"?"+rawQuery, h, body)
 	if err != nil {
 		return nil, err
 	}
@@ -598,8 +781,10 @@ func (c *Client) resolvePlaybackViaPlayerV1(ctx context.Context, p *DeviceProfil
 
 // finishMobileV5Playback parses a v5-channel response: the model sits
 // under data[<content type>][<episode>].video_model (an object or a
-// JSON string), keyed 1004 for regular series and 1001 for PUGC
-// episodes; some responses flatten the id map directly under data.
+// JSON string), keyed "1" for regular short drama
+// (ShortSeriesPlay, official decompile 2026-12-15), 1004 for
+// motion comic and 1001 for PUGC episodes; some responses flatten
+// the id map directly under data (doc §1.4 形状).
 func finishMobileV5Playback(raw []byte, episodeID string) (*model.Playback, error) {
 	var probe struct {
 		Data map[string]json.RawMessage `json:"data"`
@@ -608,7 +793,7 @@ func finishMobileV5Playback(raw []byte, episodeID string) (*model.Playback, erro
 		return nil, err
 	}
 	entries := probe.Data
-	for _, key := range []string{"1004", "1001"} {
+	for _, key := range []string{"1", "1004", "1001"} {
 		bucket, ok := probe.Data[key]
 		if !ok {
 			continue
@@ -652,15 +837,21 @@ func finishMobileV5Playback(raw []byte, episodeID string) (*model.Playback, erro
 // playbackHeaders builds the header set for the multi playback
 // channels from the signing headers: the current generation's UA and
 // store-region headers, and none of the catalog extras (no guest
-// cookie, no lc / x-reading-request, no bdturing placeholder).
-func playbackHeaders(signHeaders map[string]string, device model.Device, versionCode string) map[string]string {
-	h := make(map[string]string, len(signHeaders)+3)
+// cookie, no lc, no bdturing placeholder). x-reading-request is
+// stamped fresh per request ("<request millis>-<random int>", the
+// shipped client's response-integrity interceptor shape, echoed by
+// the server in x-reading-response) — never a process-wide ticket
+// reused across requests. cpu_abi rides along as on the official
+// multi request.
+func (c *Client) playbackHeaders(signHeaders map[string]string, device model.Device, versionCode string, ticket int64) map[string]string {
+	h := make(map[string]string, len(signHeaders)+4)
 	for k, v := range signHeaders {
 		h[k] = v
 	}
 	h["User-Agent"] = protocol.UserAgentCronet(device, versionCode)
 	h["x-ss-dp"] = protocol.AID
-	h["x-reading-request"] = readingRequestTicket
+	h["x-reading-request"] = protocol.ReadingRequestID(ticket, c.randomInt31())
+	h["cpu_abi"] = "arm64-v8a"
 	h["x-tt-store-region"] = "cn"
 	h["x-tt-store-region-src"] = "did"
 	if versionCode == protocol.PlaybackVersionCode {
@@ -672,13 +863,100 @@ func playbackHeaders(signHeaders map[string]string, device model.Device, version
 	return h
 }
 
+// mixedKeyFor 返回一集在 mixed_video_id_map 里的分桶键：登记过
+// content_type 的按其真实类型分桶（1 普通短剧 / 1004 漫剧 /
+// 1001 PUGC），未登记默认 "1"——官方普通短剧（ShortSeriesPlay）
+// 的分桶。此前 multi/batch 写死 1004/1001 混合键，普通短剧被
+// 塞进漫剧+PUGC 两桶，与官方形状不符。
+func (c *Client) mixedKeyFor(episodeID string) string {
+	if ct := c.episodeContentType(episodeID); ct > 0 {
+		return strconv.Itoa(int(ct))
+	}
+	return "1"
+}
+
+// mixedPlaybackBody 是官方 multi/batch 请求体（明文 JSON，调用方
+// 按通道决定 gzip 与否，签名与发送用同一份字节）：一集或多集
+// （current+next 预取窗口）按 content_type 分桶进
+// mixed_video_id_map；biz_param 按官方口径
+// need_all_video_definition=false、detail_page_version=null
+// （此前 true/0 与官方不符）。scene 非空时带 dr_scene（V2）。
+func (c *Client) mixedPlaybackBody(ids []string, scene string, deviceLevel int) ([]byte, error) {
+	mixed := map[string][]string{}
+	for _, id := range ids {
+		key := c.mixedKeyFor(id)
+		mixed[key] = append(mixed[key], id)
+	}
+	body := map[string]any{
+		"biz_param": map[string]any{
+			"detail_page_version":       nil,
+			"device_level":              deviceLevel,
+			"disable_digg_stat":         false,
+			"disable_video_relate_book": false,
+			"need_all_video_definition": false,
+			"need_mp4_align":            false,
+			"use_os_player":             false,
+			"use_server_dns":            false,
+			"video_platform":            1024,
+		},
+		"mixed_video_id_map": mixed,
+	}
+	if scene != "" {
+		body["dr_scene"] = scene
+	}
+	return json.Marshal(body)
+}
+
+// officialMixedBody 把 protocol 层构造的 mixed 请求体（明文）
+// 对齐官方 biz_param：need_all_video_definition=false、
+// detail_page_version=null，其余字段原样保留。protocol 体的
+// 形状由其他切片维护，播放面在此统一收口，保证每条 multi
+// 家族通道发出的都是官方口径。
+func officialMixedBody(raw []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var body map[string]any
+	if err := dec.Decode(&body); err != nil {
+		return nil, err
+	}
+	biz, _ := body["biz_param"].(map[string]any)
+	if biz == nil {
+		biz = map[string]any{}
+		body["biz_param"] = biz
+	}
+	biz["need_all_video_definition"] = false
+	biz["detail_page_version"] = nil
+	return json.Marshal(body)
+}
+
+// officialMixedBodyGzip 同 officialMixedBody，输入输出都是 gzip
+// 字节（docV5 通道 protocol 体已压缩）。
+func officialMixedBodyGzip(gz []byte) ([]byte, error) {
+	r, err := gzip.NewReader(bytes.NewReader(gz))
+	if err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.Close(); err != nil {
+		return nil, err
+	}
+	body, err := officialMixedBody(raw)
+	if err != nil {
+		return nil, err
+	}
+	return gzipBytes(body)
+}
+
 // resolvePlaybackViaMultiPlayer fetches the playback model through
 // POST /novel/player/multi_video_model/v1/ on the B host: the seriessdk
 // batch request (one episode), gzipped, signed on the medusa branch the
 // channel accepts (branch 0), under the PlaybackVersion profile,
 // presented by the unified identity p.
 func (c *Client) resolvePlaybackViaMultiPlayer(ctx context.Context, p *DeviceProfile, episodeID string) (*model.Playback, error) {
-	body, err := protocol.MultiPlaybackBody(episodeID)
+	body, err := c.mixedPlaybackBody([]string{episodeID}, "", c.deviceOf(p).DeviceLevel())
 	if err != nil {
 		return nil, err
 	}
@@ -688,10 +966,8 @@ func (c *Client) resolvePlaybackViaMultiPlayer(ctx context.Context, p *DevicePro
 	}
 	ticket := c.clock().UnixMilli()
 	rawQuery, headers := sign.SignPOSTBranch(protocol.PathPlaybackMulti, protocol.PlaybackMultiPairs(c.identity(p)), ticket, p.DeviceID, protocol.PlaybackVersionName, gz, nil, 0)
-	h := playbackHeaders(headers, c.deviceOf(p), protocol.PlaybackVersionCode)
-	if p.DeviceToken != "" {
-		h["x-tt-dt"] = p.DeviceToken
-	}
+	h := c.playbackHeaders(headers, c.deviceOf(p), protocol.PlaybackVersionCode, ticket)
+	h["x-tt-dt"] = p.DeviceToken // 官方口径：真实 device_token
 	h["Content-Encoding"] = "gzip"
 	raw, _, err := c.doRaw(ctx, "POST", c.multiOrigin()+protocol.PathPlaybackMulti+"?"+rawQuery, h, gz)
 	if err != nil {
@@ -707,14 +983,16 @@ func (c *Client) resolvePlaybackViaMultiPlayer(ctx context.Context, p *DevicePro
 // Same signing and identity as the V1 multi channel; the scene rides
 // in the path and in the body's dr_scene.
 func (c *Client) resolvePlaybackViaMultiPlayerV2(ctx context.Context, p *DeviceProfile, episodeID string) (*model.Playback, error) {
-	// 场景段由上游 AB 配置驱动（video_player_api_dr_scene）：
-	// 命中实验走 dr_scene 场景，未命中维持 default——与官方客户
-	// 端读取点语义一致（键缺失 = 默认 enable:false）。
+	// 场景段由上游 AB 配置驱动（video_player_api_dr_scene，
+	// 官方 74516 反编译语义）：默认 false = V1 无场景段路径
+	// （multi 通道已覆盖，本通道维持 default 场景变体）；
+	// enable=true = dr_scene 场景段路径，场景值是 player
+	// （不是字面量 "dr_scene"——此前写错，doc §3 结论反转）。
 	scene := "default"
 	if c.drSceneEnabled() {
-		scene = "dr_scene"
+		scene = "player"
 	}
-	body, err := protocol.MultiPlaybackBodyV2(episodeID, scene)
+	body, err := c.mixedPlaybackBody([]string{episodeID}, scene, c.deviceOf(p).DeviceLevel())
 	if err != nil {
 		return nil, err
 	}
@@ -725,10 +1003,8 @@ func (c *Client) resolvePlaybackViaMultiPlayerV2(ctx context.Context, p *DeviceP
 	path := fmt.Sprintf(protocol.PathPlaybackMultiV2Fmt, scene)
 	ticket := c.clock().UnixMilli()
 	rawQuery, headers := sign.SignPOSTBranch(path, protocol.PlaybackMultiPairs(c.identity(p)), ticket, p.DeviceID, protocol.PlaybackVersionName, gz, nil, 0)
-	h := playbackHeaders(headers, c.deviceOf(p), protocol.PlaybackVersionCode)
-	if p.DeviceToken != "" {
-		h["x-tt-dt"] = p.DeviceToken
-	}
+	h := c.playbackHeaders(headers, c.deviceOf(p), protocol.PlaybackVersionCode, ticket)
+	h["x-tt-dt"] = p.DeviceToken // 官方口径：真实 device_token
 	h["Content-Encoding"] = "gzip"
 	raw, _, err := c.doRaw(ctx, "POST", c.multiOrigin()+path+"?"+rawQuery, h, gz)
 	if err != nil {
@@ -744,10 +1020,8 @@ func (c *Client) resolvePlaybackViaMultiPlayerV2(ctx context.Context, p *DeviceP
 func (c *Client) resolvePlaybackViaTabMulti(ctx context.Context, p *DeviceProfile, episodeID string) (*model.Playback, error) {
 	ticket := c.clock().UnixMilli()
 	rawQuery, headers := sign.SignGETBranch(protocol.SignedVideoTabMultiPairs(c.identity(p), episodeID), ticket, p.DeviceID, protocol.TabVersionName, nil, 0)
-	h := playbackHeaders(headers, c.deviceOf(p), protocol.TabVersionCode)
-	if p.DeviceToken != "" {
-		h["x-tt-dt"] = p.DeviceToken
-	}
+	h := c.playbackHeaders(headers, c.deviceOf(p), protocol.TabVersionCode, ticket)
+	h["x-tt-dt"] = p.DeviceToken // 官方口径：真实 device_token
 	raw, _, err := c.doRaw(ctx, "GET", c.multiOrigin()+protocol.PathVideoTabMulti+"?"+rawQuery, h, nil)
 	if err != nil {
 		return nil, err
@@ -845,11 +1119,26 @@ func (c *Client) resolvePlaybackViaPlayer(ctx context.Context, episodeID string)
 	if err != nil {
 		return nil, err
 	}
-	ticket := c.clock().UnixMilli()
+	// PLAYER 通道对齐当前发放世代的呈现：73932 画像 + 极简头
+	// （签名头 + UA，不带目录的 lc/x-reading-request/store-region/
+	// cookie/token 附加头）。2026-12-15 对照：同身份同端点，
+	// 74516+附加头与 73932 极简头在机房出口都空返，差异只在
+	// 住宅出口的发放判定上，呈现越接近现行客户端越不吃亏。
+	pairs := protocol.DeviceQueryPairs(c.identity(p))
+	for i := range pairs {
+		switch pairs[i][0] {
+		case "version_code", "manifest_version_code", "update_version_code", "pv_player":
+			pairs[i][1] = protocol.TabVersionCode
+		case "version_name":
+			pairs[i][1] = protocol.TabVersionName
+		}
+	}
 	d := c.deviceOf(p)
-	v5id := sign.V5Identity{DeviceID: p.DeviceID, VersionName: protocol.VersionName, Channel: d.Channel, OSVersion: d.OSVersion, DeviceType: d.Model}
-	rawQuery, headers := sign.SignPlaybackPOST(protocol.PathPlayback, protocol.DeviceQueryPairs(c.identity(p)), ticket, v5id, body, nil)
-	raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+rawQuery, anonymousHeaders(c, p, ticket, headers), body)
+	v5id := sign.V5Identity{DeviceID: p.DeviceID, VersionName: protocol.TabVersionName, Channel: d.Channel, OSVersion: d.OSVersion, DeviceType: d.Model}
+	rawQuery, headers := sign.SignPlaybackPOST(protocol.PathPlayback, pairs, c.clock().UnixMilli(), v5id, body, nil)
+	headers["User-Agent"] = protocol.UserAgentFor(d, protocol.TabVersionCode)
+	headers["x-tt-dt"] = p.DeviceToken // 官方口径：真实 device_token，全通道统一（签名头恒空在此覆盖）
+	raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+rawQuery, headers, body)
 	if err != nil {
 		return nil, err
 	}
@@ -890,4 +1179,85 @@ func ContentKey(pb *model.Playback) (model.ContentKey, error) {
 func playbackRouteUnavailable(err error) bool {
 	var api *APIError
 	return errors.As(err, &api) && (api.HTTPStatus == 404 || api.HTTPStatus == 405)
+}
+
+// resolvePlaybackViaMobileSparse 是稀疏签名打 multi 无场景段口的
+// 通道（当前发放世代的 MOBILE 路由形状）：74532 Redmi 稀疏画像、
+// gzip device_level=1 混合体、B 主机。我们的 multi 通道是
+// branch-0 密集签名，形状不同、发放相位独立，补齐接口族多样性。
+func (c *Client) resolvePlaybackViaMobileSparse(ctx context.Context, p *DeviceProfile, episodeID string) (*model.Playback, error) {
+	rawBody, err := json.Marshal(map[string]any{
+		"biz_param": map[string]any{
+			"detail_page_version": nil, "device_level": 1, "disable_digg_stat": false,
+			"disable_video_relate_book": false, "need_all_video_definition": false,
+			"need_mp4_align": false, "use_os_player": false, "use_server_dns": false,
+			"video_platform": 1024,
+		},
+		"mixed_video_id_map": map[string][]string{c.mixedKeyFor(episodeID): {episodeID}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	body, err := gzipBytes(rawBody)
+	if err != nil {
+		return nil, err
+	}
+	id := sign.V5SparseIdentity{
+		DeviceID: p.DeviceID, VersionName: protocol.PlaybackV041003VersionName,
+		Channel: "update_64", OSVersion: "16", DeviceType: "25053RT47C", DeviceBrand: "Redmi",
+	}
+	rawQuery, headers := sign.SignPlaybackV5Sparse(protocol.PlaybackV5SparsePairs(p.DeviceID, p.InstallID, p.CDID, p.KlinkEgdi), c.clock().UnixMilli(), id, body, nil)
+	h := make(map[string]string, len(headers)+3)
+	for k, v := range headers {
+		h[k] = v
+	}
+	h["User-Agent"] = protocol.PlaybackV5SparseUserAgent
+	h["Accept"] = "application/json; charset=utf-8"
+	h["cpu_abi"] = "arm64-v8a"
+	h["Content-Encoding"] = "gzip"
+	h["x-tt-dt"] = p.DeviceToken // 官方口径：真实 device_token，全通道统一
+	raw, _, err := c.doRaw(ctx, "POST", c.multiOrigin()+protocol.PathPlaybackMulti+"?"+rawQuery, h, body)
+	if err != nil {
+		return nil, err
+	}
+	return finishMobileV5Playback(raw, episodeID)
+}
+
+// resolvePlaybackViaLegacyScene 是 PLAYER 签名打 multi 场景段口的
+// 通道（preload/default/detail）：73932 画像、明文 device_level=1
+// 混合体、极简头、A 主机。与 multiV2 的 branch-0 密集签名形状
+// 不同，发放相位独立。
+func (c *Client) resolvePlaybackViaLegacyScene(ctx context.Context, p *DeviceProfile, episodeID, scene string) (*model.Playback, error) {
+	body, err := json.Marshal(map[string]any{
+		"biz_param": map[string]any{
+			"detail_page_version": nil, "device_level": 1, "disable_digg_stat": false,
+			"need_all_video_definition": false, "need_mp4_align": false,
+			"use_os_player": false, "use_server_dns": false, "video_platform": 1024,
+		},
+		"mixed_video_id_map": map[string][]string{c.mixedKeyFor(episodeID): {episodeID}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	pairs := protocol.DeviceQueryPairs(c.identity(p))
+	for i := range pairs {
+		switch pairs[i][0] {
+		case "version_code", "manifest_version_code", "update_version_code", "pv_player":
+			pairs[i][1] = protocol.TabVersionCode
+		case "version_name":
+			pairs[i][1] = protocol.TabVersionName
+		}
+	}
+	d := c.deviceOf(p)
+	v5id := sign.V5Identity{DeviceID: p.DeviceID, VersionName: protocol.TabVersionName, Channel: d.Channel, OSVersion: d.OSVersion, DeviceType: d.Model}
+	path := "/novel/player/multi_video_model/" + scene + "/v1/"
+	rawQuery, headers := sign.SignPlaybackPOST(path, pairs, c.clock().UnixMilli(), v5id, body, nil)
+	headers["User-Agent"] = protocol.UserAgentFor(d, protocol.TabVersionCode)
+	headers["cpu_abi"] = "arm64-v8a"
+	headers["x-tt-dt"] = p.DeviceToken // 官方口径：真实 device_token，全通道统一（签名头恒空在此覆盖）
+	raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+path+"?"+rawQuery, headers, body)
+	if err != nil {
+		return nil, err
+	}
+	return finishMultiPlayback(raw, episodeID)
 }

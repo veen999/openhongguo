@@ -46,7 +46,7 @@ type Options struct {
 	// 为空时使用 App 自己的 API 主机。
 	DistributionOrigin string
 	// Device 是新匿名身份注册时使用的手机，目录与播放接口
-	// 都出示它。零值表示目录注册形状的默认画像（Xiaomi 14）；
+	// 都出示它。零值表示 TV 注册形状的默认画像（Xiaomi 14）；
 	// 显式设置时零值字段取 model.DefaultDevice 补齐。档案会保留
 	// 注册时的设备，所以修改此项只影响之后首次注册或用户手动
 	// 重置注册的身份，绝不改变已有身份。
@@ -54,10 +54,17 @@ type Options struct {
 	// RetryAttempts 限定可重试失败（限流、传输、5xx）时单个请求最多执行几次。
 	// 0 或 1 表示不重试。
 	RetryAttempts int
-	// DeviceResets 已废弃并忽略。按用户规则，客户端永不自动换
-	// 匿名身份：失败只同身份重试、换路由、冷却，或提示用户到
-	// 「我的」手动调用 ResetDevice。保留字段只为兼容旧调用方。
+	// DeviceResets 已废弃并忽略。自动轮换由 AutoRotateIdentity
+	// 控制，保留本字段只为兼容旧调用方。
 	DeviceResets *int
+	// AutoRotateIdentity 控制自动轮换：身份默认长期复用，
+	// 仅本地取址整链纯空一轮才轮换新身份立即重试；发放
+	// 成功（包括 PLAYER 单次通道）不预轮换（2026-12-16，
+	// 默认开）。nil 表示开；指向 false 表示关，恢复只同
+	// 身份重试/远程兜底、持续失败提示手动重置的旧行为。
+	// 运行期可用
+	// SetAutoRotateIdentity 切换。
+	AutoRotateIdentity *bool
 	// ProbationWindow 是新身份的平台试用期时长：本地取址全链失
 	// 败后的多通道复核中，当前身份年龄不足该时长时全灭结论不可信，
 	// 复核会在同一身份上间隔复探到年龄达标再下结论。0 表示默认

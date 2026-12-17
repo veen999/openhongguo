@@ -241,3 +241,32 @@ func TestNoteChannelOutcomeClassification(t *testing.T) {
 		}
 	}
 }
+
+// 首选记忆 TTL：成功后 10 分钟内排最前，过期落回无首选（AB/形状
+// 序重新发现）；再次成功刷新 TTL；无成功记录的存量首选按过期。
+func TestPreferredTTLExpiry(t *testing.T) {
+	h := &channelHealth{}
+	h.recordSuccess(channelTabMulti, healthT0, "V1")
+	if p := h.plan(healthT0.Add(9 * time.Minute)); p.preferred != channelTabMulti {
+		t.Fatalf("within TTL preferred = %q, want tabmulti", p.preferred)
+	}
+	if p := h.plan(healthT0.Add(preferredTTL + time.Second)); p.preferred != "" {
+		t.Fatalf("expired preferred = %q, want none (fall back to AB/shape order)", p.preferred)
+	}
+	if pref, _ := h.preferredChannel(healthT0.Add(preferredTTL + time.Second)); pref != "" {
+		t.Fatalf("expired preferredChannel = %q, want cleared", pref)
+	}
+	// 再次成功刷新：新成功时刻起重新计 TTL。
+	h.recordSuccess(channelPlayerV1, healthT0.Add(20*time.Minute), "V1")
+	if p := h.plan(healthT0.Add(29 * time.Minute)); p.preferred != channelPlayerV1 {
+		t.Fatalf("refreshed preferred = %q, want playerv1", p.preferred)
+	}
+	if p := h.plan(healthT0.Add(31 * time.Minute)); p.preferred != "" {
+		t.Fatalf("refreshed-then-expired preferred = %q, want none", p.preferred)
+	}
+	// 存量首选无 lastSuccess（旧档案）：按过期处理。
+	h.restore(channelTabMulti, "V1", nil)
+	if p := h.plan(healthT0); p.preferred != "" {
+		t.Fatalf("legacy preferred without success record = %q, want expired", p.preferred)
+	}
+}

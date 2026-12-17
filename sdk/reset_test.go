@@ -42,7 +42,7 @@ func (s *devicePerRequest) handler(t *testing.T) http.Handler {
 			s.registers++
 			w.Header().Add("Set-Cookie", "ttreq=fixture-ticket; Path=/")
 			_, _ = w.Write(reg)
-		case protocol.PathPlayback, protocol.PathPlaybackMobileV5, protocol.PathPlaybackMulti, fmt.Sprintf(protocol.PathPlaybackMultiV2Fmt, "default"), protocol.PathVideoTabMulti, protocol.PathVideoTabModel:
+		case protocol.PathPlayback, protocol.PathPlaybackMobileV5, protocol.PathPlaybackMulti, fmt.Sprintf(protocol.PathPlaybackMultiV2Fmt, "player"), fmt.Sprintf(protocol.PathPlaybackMultiV2Fmt, "preload"), fmt.Sprintf(protocol.PathPlaybackMultiV2Fmt, "default"), fmt.Sprintf(protocol.PathPlaybackMultiV2Fmt, "detail"), protocol.PathVideoTabMulti, protocol.PathVideoTabModel:
 			s.playbacks++
 			if s.registers <= s.emptyFor {
 				return
@@ -80,11 +80,15 @@ func resetClient(t *testing.T, h http.Handler, resets *int) (*sdk.Client, *syncL
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	logs := &syncLog{}
+	autoRotateOff := false
 	client, err := sdk.NewClient(sdk.Options{
 		Transport: httptransport.New(), ProfileStore: memstore.New(),
 		APIOrigin: srv.URL, RegisterOrigin: srv.URL, DistributionOrigin: srv.URL,
 		Logger: logs, DeviceResets: resets, ProbationWindow: -1,
-		Clock: func() time.Time { return time.UnixMilli(1_700_000_000_123).UTC() },
+		// 本文件验的是关轮换时的旧行为（手动重置提示）；自动
+		// 轮换默认开，其行为在 rotation_internal_test.go 验。
+		AutoRotateIdentity: &autoRotateOff,
+		Clock:              func() time.Time { return time.UnixMilli(1_700_000_000_123).UTC() },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -108,9 +112,9 @@ func TestUnifiedIdentitySharedByCatalogAndPlayback(t *testing.T) {
 	}
 }
 
-func TestEmptyPlaybackNeverRotatesAndPromptsOnSecondRound(t *testing.T) {
-	// 整轮播放全空不换身份：第一轮原样报错，第二轮才提示用户
-	// 手动重置；两轮注册数始终为 1。
+func TestEmptyPlaybackNoRotateWhenDisabledPromptsOnSecondRound(t *testing.T) {
+	// 关轮换时整轮播放全空不换身份：第一轮原样报错，第二轮
+	// 才提示用户手动重置；两轮注册数始终为 1。
 	s := &devicePerRequest{emptyFor: 99}
 	client, _ := resetClient(t, s.handler(t), nil)
 	_, err := client.ResolvePlayback(context.Background(), "7100000000000201", sdk.PlaybackOptions{})
@@ -129,8 +133,8 @@ func TestEmptyPlaybackNeverRotatesAndPromptsOnSecondRound(t *testing.T) {
 	}
 }
 
-func TestDeviceResetsOptionNeverRotates(t *testing.T) {
-	// 已废弃的 DeviceResets 无论取何值都不触发自动换身份。
+func TestDeviceResetsOptionIgnored(t *testing.T) {
+	// 已废弃的 DeviceResets 无论取何值都不影响轮换开关。
 	s := &devicePerRequest{emptyFor: 99}
 	client, _ := resetClient(t, s.handler(t), sdk.Int(5))
 	_, err := client.ResolvePlayback(context.Background(), "7100000000000201", sdk.PlaybackOptions{})

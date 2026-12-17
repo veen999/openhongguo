@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/beilunyang/openhongguo/bindings/internal/fixtures"
+	"github.com/beilunyang/openhongguo/sdk"
 )
 
 type chanCallback chan string
@@ -107,4 +108,56 @@ func httptestHandler(block chan struct{}) http.Handler {
 		case <-r.Context().Done():
 		}
 	})
+}
+
+// fakeHostTransport 记录请求并回固定响应，模拟宿主 OkHttp 实现。
+type fakeHostTransport struct {
+	requests []string
+	headers  []string
+}
+
+func (f *fakeHostTransport) Do(method, url, headersJSON string, body []byte) (*HttpResponse, error) {
+	f.requests = append(f.requests, method+" "+url)
+	f.headers = append(f.headers, headersJSON)
+	return &HttpResponse{
+		Status:  200,
+		Headers: `{"Content-Type":"application/json"}`,
+		Cookies: `{"ttreq":"abc"}`,
+		Body:    []byte(`{"code":0}`),
+	}, nil
+}
+
+func TestHostTransportBridge(t *testing.T) {
+	fake := &fakeHostTransport{}
+	ht := &hostTransport{next: fake}
+	resp, err := ht.Do(t.Context(), sdkRequestForTest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 || resp.Cookies["ttreq"] != "abc" ||
+		resp.Headers["Content-Type"] != "application/json" || string(resp.Body) != `{"code":0}` {
+		t.Fatalf("resp = %+v", resp)
+	}
+	if len(fake.requests) != 1 || fake.requests[0] != "POST https://example.invalid/x" {
+		t.Fatalf("requests = %v", fake.requests)
+	}
+	// 凭据头在桥接层就被拒绝，不进宿主。
+	if _, err := ht.Do(t.Context(), &sdk.Request{
+		Method: "GET", URL: "https://example.invalid/",
+		Headers: map[string]string{"Authorization": "Bearer x"},
+	}); err == nil {
+		t.Fatal("Authorization header not refused")
+	}
+	if len(fake.requests) != 1 {
+		t.Fatalf("refused request reached host: %v", fake.requests)
+	}
+}
+
+func sdkRequestForTest() *sdk.Request {
+	return &sdk.Request{
+		Method:  "POST",
+		URL:     "https://example.invalid/x",
+		Headers: map[string]string{"Content-Type": "application/json"},
+		Body:    []byte(`{}`),
+	}
 }

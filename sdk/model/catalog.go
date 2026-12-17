@@ -616,12 +616,12 @@ type SeriesReviewPage struct {
 // 接口）：平台原文的人点评文案（如「114人点评」）、打分人数、评论数，
 // 以及首条剧评的评分与正文预览。整页数据走 SeriesReviews。
 type SeriesReviewSummary struct {
-	Context     string  `json:"context,omitempty"`
-	ScoreCount  int64   `json:"score_count,omitempty"`
-	CommentCnt  int64   `json:"comment_count,omitempty"`
-	FirstScore  float64 `json:"first_score,omitempty"`
-	FirstText   string  `json:"first_text,omitempty"`
-	HasFirst    bool    `json:"has_first"`
+	Context    string  `json:"context,omitempty"`
+	ScoreCount int64   `json:"score_count,omitempty"`
+	CommentCnt int64   `json:"comment_count,omitempty"`
+	FirstScore float64 `json:"first_score,omitempty"`
+	FirstText  string  `json:"first_text,omitempty"`
+	HasFirst   bool    `json:"has_first"`
 }
 
 // DanmakuPage 是一集弹幕的一页：服务端按播放时间划出的一段（2026-11-11

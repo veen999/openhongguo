@@ -36,9 +36,17 @@ func withResignBypass(ctx context.Context) context.Context {
 	return context.WithValue(ctx, resignBypassKey{}, true)
 }
 
+type resignForceKey struct{}
+
+// withResignForce 标记一段调用链强制远程重签（unidbg 检测）：
+// 不改全局生效方式，检测不污染正式策略状态。
+func withResignForce(ctx context.Context) context.Context {
+	return context.WithValue(ctx, resignForceKey{}, true)
+}
+
 func (t *resignTransport) Do(ctx context.Context, req *Request) (*Response, error) {
-	if t.client == nil || t.client.effectiveSigningMode() != SigningModeUnidbg ||
-		ctx.Value(resignBypassKey{}) != nil || !isPlaybackRequest(req) {
+	if t.client == nil || ctx.Value(resignBypassKey{}) != nil || !isPlaybackRequest(req) ||
+		(t.client.effectiveSigningMode() != SigningModeUnidbg && ctx.Value(resignForceKey{}) == nil) {
 		return t.next.Do(ctx, req)
 	}
 	if err := t.sign(ctx, req); err != nil {

@@ -26,6 +26,14 @@ func rc4Gorgon(data, key []byte) []byte {
 }
 
 func xGorgon(query string, body []byte, hasBody bool, khronos, random uint32) string {
+	return xGorgonVariant(query, body, hasBody, khronos, random, SDKVersionWord, 0x40, 0x01)
+}
+
+// xGorgonVariant 是 gorgon 的参数化形态：sdkVersion 进输入的
+// 版本字，flag0/flag1 进密钥与前缀。播放 PLAYER 通道用
+// v04.10.03 世代（0x040a0300 + 08/00 标志），与该通道的
+// medusa 世代成对；目录签名维持 v04.06.04 + 40/01。
+func xGorgonVariant(query string, body []byte, hasBody bool, khronos, random, sdkVersion uint32, flag0, flag1 byte) string {
 	queryMD5 := md5Raw([]byte(query))
 	bodyMD5 := [16]byte{}
 	if hasBody {
@@ -35,9 +43,9 @@ func xGorgon(query string, body []byte, hasBody bool, khronos, random uint32) st
 	input = append(input, queryMD5[:4]...)
 	input = append(input, bodyMD5[:4]...)
 	input = append(input, 0, 0, 0, 0)
-	input = append(input, le32(SDKVersionWord)...)
+	input = append(input, le32(sdkVersion)...)
 	input = append(input, be32(khronos)...)
-	key := []byte{0x4a, 0x40, 0x16, byte((random >> 8) & 255), 0x47, 0x6c, 0x01, byte(random & 255)}
+	key := []byte{0x4a, flag0, 0x16, byte((random >> 8) & 255), 0x47, 0x6c, flag1, byte(random & 255)}
 	out := rc4Gorgon(input, key)
 	n := len(out)
 	for i := 0; i < n; i++ {
@@ -49,7 +57,7 @@ func xGorgon(query string, body []byte, hasBody bool, khronos, random uint32) st
 		}
 		out[i] = byte(^(reverseBits(next^swapped) ^ 20))
 	}
-	result := []byte{0x84, 0x04, byte(random & 255), byte((random >> 8) & 255), 0x40, 0x01}
+	result := []byte{0x84, 0x04, byte(random & 255), byte((random >> 8) & 255), flag0, flag1}
 	result = append(result, out...)
 	return hex.EncodeToString(result)
 }

@@ -152,6 +152,10 @@ type SearchIdentity struct {
 	InstallID string
 	CDID      string
 	OpenUDID  string
+	// KlinkEgdi is the registration-issued klink_egdi carried in
+	// the common params query; empty omits the pair (identities
+	// registered before it was captured).
+	KlinkEgdi string
 	// Device is the phone the profile registered as; zero fields fall back
 	// to model.DefaultDevice.
 	Device model.Device
@@ -171,7 +175,7 @@ func deviceQueryPairs(id SearchIdentity, versionCode, versionName string) [][2]s
 	if d.Pad {
 		kind, pad = "pad", "1"
 	}
-	return [][2]string{
+	pairs := [][2]string{
 		{"iid", id.InstallID},
 		{"device_id", id.DeviceID},
 		{"ac", "wifi"},
@@ -179,6 +183,11 @@ func deviceQueryPairs(id SearchIdentity, versionCode, versionName string) [][2]s
 		{"aid", AID},
 		{"app_name", AppName},
 		{"cdid", id.CDID},
+	}
+	if id.KlinkEgdi != "" {
+		pairs = append(pairs, [2]string{"klink_egdi", id.KlinkEgdi})
+	}
+	return append(pairs, [][2]string{
 		{"version_code", versionCode},
 		{"version_name", versionName},
 		{"device_platform", DevicePlatform},
@@ -201,7 +210,7 @@ func deviceQueryPairs(id SearchIdentity, versionCode, versionName string) [][2]s
 		{"player_so_load", "1"},
 		{"is_android_pad_screen", pad},
 		{"openudid", id.OpenUDID},
-	}
+	}...)
 }
 
 // SignedVideoTabPairs is the ordered video_tab model query: the common
@@ -231,7 +240,7 @@ func playbackDevicePairs(id SearchIdentity, versionCode, versionName string) [][
 	if d.Pad {
 		kind, pad = "pad", "1"
 	}
-	return [][2]string{
+	pairs := [][2]string{
 		{"ac", "wifi"},
 		{"channel", d.Channel},
 		{"aid", AID},
@@ -261,6 +270,10 @@ func playbackDevicePairs(id SearchIdentity, versionCode, versionName string) [][
 		{"iid", id.InstallID},
 		{"cdid", id.CDID},
 	}
+	if id.KlinkEgdi != "" {
+		pairs = append(pairs, [2]string{"klink_egdi", id.KlinkEgdi})
+	}
+	return pairs
 }
 
 func SignedVideoTabMultiPairs(id SearchIdentity, videoID string) [][2]string {
@@ -916,13 +929,17 @@ func PlaybackBody(episodeID string) ([]byte, error) {
 
 // MultiPlaybackBody is the seriessdk GetVideoModelRequest for the player
 // multi channel: one episode under content type 1004, with the full
-// biz_param block the shipped client sends (device_level 3,
+// biz_param block the shipped client sends (device_level 1,
 // video_platform 1024).
-func MultiPlaybackBody(episodeID string) ([]byte, error) {
+func MultiPlaybackBody(episodeID string, deviceLevel ...int) ([]byte, error) {
+	level := 3
+	if len(deviceLevel) > 0 && deviceLevel[0] > 0 {
+		level = deviceLevel[0]
+	}
 	return jsonMarshal(map[string]any{
 		"biz_param": map[string]any{
 			"detail_page_version":       0,
-			"device_level":              3,
+			"device_level":              level,
 			"disable_digg_stat":         false,
 			"need_all_video_definition": true,
 			"need_mp4_align":            false,
@@ -938,11 +955,15 @@ func MultiPlaybackBody(episodeID string) ([]byte, error) {
 
 // MultiPlaybackBodyV2 is the MGetVideoModelV2Request body: the V1 multi
 // body plus the dr_scene the RPC path also carries.
-func MultiPlaybackBodyV2(episodeID, scene string) ([]byte, error) {
+func MultiPlaybackBodyV2(episodeID, scene string, deviceLevel ...int) ([]byte, error) {
+	level := 3
+	if len(deviceLevel) > 0 && deviceLevel[0] > 0 {
+		level = deviceLevel[0]
+	}
 	return jsonMarshal(map[string]any{
 		"biz_param": map[string]any{
 			"detail_page_version":       0,
-			"device_level":              3,
+			"device_level":              level,
 			"disable_digg_stat":         false,
 			"need_all_video_definition": true,
 			"need_mp4_align":            false,

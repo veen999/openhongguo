@@ -33,6 +33,10 @@ type V5Identity struct {
 	Channel     string
 	OSVersion   string
 	DeviceType  string
+	// DeviceBrand 是 medusa device 块的品牌，必须与 query 的
+	// device_brand 一致（此前写死 HONOR，与 Xiaomi query 不符，
+	// 2026-12-15 审计）。空值回落 HONOR，保旧调用方形状不变。
+	DeviceBrand string
 }
 
 // SignPlaybackV5 signs one v5 playback request. pairs are the query
@@ -144,6 +148,21 @@ func v5BranchOK(query string, body []byte, khronos uint32) bool {
 // the round table rotated by count+1, the state rotated by count, the
 // fixed round permutation, and a 0x20 marker ORed into the checksum.
 func hashF13V5(querySM3, bodyMD5 []byte, khronos uint32) []byte {
+	return hashF13Branch12(querySM3, bodyMD5, khronos, false)
+}
+
+// hashF13Player 是 PLAYER 通道（video_model/v1 与 legacy 场景段）
+// 的 f13：压缩头 16 字节与 hashF13V5 相同，尾 4 字节不同——
+// 只对折叠头前 8 字节跑校验循环，尾字低字节清 bit2/bit5、
+// 最高字节翻 bit0，而不是 12 字节 sumMD5 再 OR 0x20。
+// 2026-12-15 逐字节对照当前发放世代的 PLAYER 呈现发现此前
+// 此通道误用了 v5 稀疏栈的尾巴（5 组固定向量头 16 字节全同、
+// 尾 4 字节全异）；稀疏/playerV1/docV5 通道维持 sumMD5 尾不变。
+func hashF13Player(querySM3, bodyMD5 []byte, khronos uint32) []byte {
+	return hashF13Branch12(querySM3, bodyMD5, khronos, true)
+}
+
+func hashF13Branch12(querySM3, bodyMD5 []byte, khronos uint32, playerTail bool) []byte {
 	const ivV1 = uint32(0x9d4a97c2)
 	count := ivV1 + khronos
 	tt := make([]uint32, len(branch0TT))
@@ -179,7 +198,21 @@ func hashF13V5(querySM3, bodyMD5 []byte, khronos uint32) []byte {
 	for i := 0; i < 16; i++ {
 		folded[i] = ret[i] ^ ret[16+i]
 	}
-	return append(folded, le32(sumMD5(folded)|0x20)...)
+	if !playerTail {
+		return append(folded, le32(sumMD5(folded)|0x20)...)
+	}
+	check := uint32(0x20220420)
+	for i := 0; i < 8; i++ {
+		if i&1 == 0 {
+			check = (check << 7) ^ uint32(folded[i]) ^ (check >> 3) ^ check
+		} else {
+			check = ^(((check << 11) | uint32(folded[i])) ^ (check >> 5) ^ check)
+		}
+	}
+	tailBytes := le32(check)
+	tailBytes[0] &= 0xdb
+	tailBytes[3] ^= 1
+	return append(folded, tailBytes...)
 }
 
 // assembleHeliosV5 is assembleHelios with the v5 license id embedded
@@ -220,7 +253,11 @@ func assembleHeliosV5(khronos, random uint32) string {
 }
 
 func deviceProtoV5(id V5Identity, nowMillis int64) []byte {
-	return medusaDeviceBlock(id.DeviceID, MedusaNonce, id.DeviceType, "HONOR", id.OSVersion, MedusaDeviceStartedMS, nowMillis)
+	brand := id.DeviceBrand
+	if brand == "" {
+		brand = "HONOR"
+	}
+	return medusaDeviceBlock(id.DeviceID, MedusaNonce, id.DeviceType, brand, id.OSVersion, MedusaDeviceStartedMS, nowMillis)
 }
 
 func envV5(id V5Identity, khronos uint32, nowMillis int64) []byte {
@@ -294,6 +331,121 @@ func assembleMedusaV5(query string, body []byte, khronos uint32, id V5Identity, 
 	keyB := md5Raw(v5SignKey[16:])
 	encrypted := newAESV3V5(keyA[:], khronos).encryptV5(packed, keyB[:])
 
+	prefix := append(le32(5), v5Magic...)
+	tsLE := le32(khronos)
+	for i := range prefix {
+		prefix[i] ^= tsLE[i&3]
+	}
+	out := append([]byte{}, prefix...)
+	out = append(out, byte(ent.Random&255), byte((ent.Random>>8)&255), 0, 1)
+	out = append(out, encrypted...)
+	return base64.StdEncoding.EncodeToString(out)
+}
+
+// assembleMedusaV5Player 是 PLAYER 通道（video_model/v1 与 legacy
+// 场景段）的 medusa 形态：模拟器布局。2026-12-15 逐字段对照
+// 当前发放世代的客户端呈现：flags 08/00、计数器全为未设置占位
+// 694367、无 field7 版本、env 无 uptime 且 field14 为 !notset!、
+// device 块为占位值布局、field24 带 dyn 串。真机整形布局
+// （assembleMedusaV5）在其它 v5 通道维持不变，只此通道对齐。
+func assembleMedusaV5Player(query string, body []byte, khronos uint32, id V5Identity, ent Entropy) string {
+	querySM3 := sm3Sum([]byte(query))
+	bodyMD5 := make([]byte, 16)
+	if body != nil {
+		s := md5Raw(body)
+		bodyMD5 = s[:]
+	}
+	f13 := hashF13Player(querySM3[:], bodyMD5, khronos)
+	flags := []byte{0x08, 0x00, 0, 0, 0, 0, 0, 0}
+	counters := concat(
+		protoSInt(1, medusaUnsetCtr), protoSInt(2, medusaUnsetCtr),
+		protoSInt(3, medusaUnsetCtr), protoSInt(5, medusaUnsetCtr),
+	)
+	env := concat(
+		protoString(6, "v04.10.03.04-bugfix"),
+		protoSInt(7, medusaProcPID),
+		protoString(8, "xiaomi_8662_64"),
+		protoBytes(12, medusaEmulatorBlock(id.DeviceID)),
+		protoEmpty(13),
+		protoString(14, medusaNotSet),
+		protoSInt(15, medusaProcPPID),
+		protoSInt(18, int64(khronos)+medusaClock18),
+		protoSInt(19, int64(khronos)+medusaClock19),
+		protoSInt(20, int64(khronos)+medusaClock20),
+	)
+	message := protoBytes(1, v5Magic)
+	message = append(message, protoSInt(2, 5)...)
+	message = append(message, protoSInt(3, int64(ent.MessageRandom&0x7fffffff))...)
+	message = append(message, protoString(4, appID)...)
+	message = append(message, protoString(5, id.DeviceID)...)
+	message = append(message, protoString(6, v5License)...)
+	message = append(message, protoString(8, "v04.10.03-ml-android")...)
+	message = append(message, protoSInt(9, 0x040a0300)...)
+	message = append(message, protoBytes(10, flags)...)
+	message = append(message, protoSInt(12, int64(khronos))...)
+	message = append(message, protoBytes(13, f13)...)
+	message = append(message, protoBytes(14, querySM3[:6])...)
+	message = append(message, protoBytes(15, counters)...)
+	message = append(message, protoSInt(17, int64(khronos))...)
+	message = append(message, protoString(20, "none")...)
+	message = append(message, protoSInt(21, 369)...)
+	message = append(message, protoBytes(23, env)...)
+	message = append(message, protoString(24, `{"cmr":16777216,"cmr2":16777216,"un_h":2398682137,"vpn":0,"sts":27,"kd":0,"fkd":1963693275,"pd":1442983616,"lp":"2|520830913092|521433182354|2078052786776|1081701896","fl":"0|0|2523408538|2586339478|997724116|0|0|0|0|606600138","dyn":"","do":0,"tk":true}`)...)
+	return packMedusaV5(message, flags, querySM3, f13, khronos, ent)
+}
+
+// medusaEmulatorBlock 是 env field12 的模拟器布局：只有身份字段
+// 有真值，其余为未设置占位（字符串 !notset!、整数 -999999、
+// 浮点 -999999、时间字段为进程启动时刻）。
+func medusaEmulatorBlock(deviceID string) []byte {
+	launched := MedusaDeviceStartedMS
+	out := concat(
+		protoSInt(1, 1),
+		protoString(3, appID),
+		protoString(4, deviceID),
+	)
+	for tag := uint32(5); tag <= 40; tag++ {
+		switch {
+		case tag == 5 || tag == 6 || (tag >= 11 && tag <= 13) || tag == 15 ||
+			tag == 22 || (tag >= 30 && tag <= 37):
+			out = append(out, protoString(tag, medusaNotSet)...)
+		case (tag >= 7 && tag <= 10) || tag == 14 || (tag >= 23 && tag <= 25) ||
+			tag == 27 || tag == 29 || tag == 38:
+			out = append(out, protoSInt(tag, -999999)...)
+		case tag >= 16 && tag <= 21:
+			out = append(out, protoFloat(tag, -999999)...)
+		case tag == 26 || tag == 28 || tag == 40:
+			out = append(out, protoSInt(tag, launched)...)
+		}
+	}
+	return out
+}
+
+// packMedusaV5 是 v5 medusa 的共同封包尾：keyHash 变换、check
+// 字、AesV3 加密与前缀。
+func packMedusaV5(message, flags []byte, querySM3 [32]byte, f13 []byte, khronos uint32, ent Entropy) string {
+	// PLAYER 呈现的 key/packed 随机量是 31 位（与 messageRandom
+	// 同口径）；不掩码时 packed 字与前缀尾字节半数带最高位，
+	// 是可被服务端指纹识别的形状差异（2026-12-15 对照）。
+	ent.Random &= 0x7fffffff
+	ent.PackedRandom &= 0x7fffffff
+	hash, seed := keyHash(v5SignKey, ent.Random)
+	transformed := append(append([]byte{}, flags...), xmxor(message, hash[:])...)
+	for i, j := 0, len(transformed)-1; i < j; i, j = i+1, j-1 {
+		transformed[i], transformed[j] = transformed[j], transformed[i]
+	}
+	for i := range transformed {
+		transformed[i] ^= seed[(^i)&3]
+	}
+	check := uint32(0x18000001) | (uint32(querySM3[0]&63) << 14) | (uint32(f13[0]&63) << 8)
+	packed := []byte{0xca}
+	packed = append(packed, le32(ent.PackedRandom)...)
+	packed = append(packed, le32(check)...)
+	packed = append(packed, transformed...)
+	packed = append(packed, byte(ent.Random>>16), byte(ent.Random>>24))
+	keyA := md5Raw(v5SignKey[:16])
+	keyB := md5Raw(v5SignKey[16:])
+	encrypted := newAESV3V5(keyA[:], khronos).encryptV5(packed, keyB[:])
 	prefix := append(le32(5), v5Magic...)
 	tsLE := le32(khronos)
 	for i := range prefix {

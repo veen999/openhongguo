@@ -129,12 +129,14 @@ func TestSignPlaybackPOSTShape(t *testing.T) {
 	_, headers := SignPlaybackPOST("/novel/player/video_model/v1/", pairs, 1_700_000_000_123, V5Identity{DeviceID: "7000000000000000001", VersionName: "7.3.9.32", Channel: "xiaomi_8662_64", OSVersion: "14", DeviceType: "23127PN0CC"}, body, ent)
 
 	// 自 2026-11-23 起播放请求必须保留 x-medusa（上游 PR #25），且须为
-	// 现行 v5 信封；x-gorgon 不再发送（现行两种构造均不带旧代 gorgon）。
+	// 现行 v5 信封。2026-12-15 逐字段对照当前发放世代：x-gorgon
+	// 须为 v04.10.03 世代（前缀 8404 + random + 08/00 标志），
+	// 不是目录签名的 40/01 旧代。
 	if headers["x-medusa"] == "" {
 		t.Fatal("playback request must carry x-medusa")
 	}
-	if headers["x-gorgon"] != "" {
-		t.Fatal("playback request must not carry the legacy x-gorgon")
+	if g := headers["x-gorgon"]; len(g) != 52 || g[:4] != "8404" || g[8:12] != "0800" {
+		t.Fatalf("playback x-gorgon must be the v04.10.03 generation: %q", g)
 	}
 	for _, h := range []string{"x-argus", "x-ladon", "x-helios", "x-khronos"} {
 		if headers[h] == "" {
@@ -148,5 +150,50 @@ func TestSignPlaybackPOSTShape(t *testing.T) {
 	}
 	if headers["x-ss-stub"] == "" {
 		t.Fatal("POST must keep x-ss-stub")
+	}
+	if headers["Content-Type"] != "application/json; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want lowercase utf-8 wire value", headers["Content-Type"])
+	}
+}
+
+// PLAYER f13 向量：输入为 querySM3(32) || bodyMD5(16) || le32(ts)，
+// 期望为当前发放世代 PLAYER 呈现的 f13（头 16 字节与 v5 稀疏栈
+// 相同、尾 4 字节为 8 字节校验变体）。2026-12-15 对照时本通道
+// 误用稀疏栈尾巴，5 组向量尾部全异，此测试钉住修正。
+func TestHashF13PlayerVectors(t *testing.T) {
+	vectors := [][2]string{
+		{"2f93e6a829558cb92d9bf1114ee7e87d0d6942e1ec3bb789a7a2b5bc1eb87b28bf139057eaa4b162aed4016e99d44b1c006f4a67", "ea52b57a285f77fe0d88832dd05431040149a450"},
+		{"113ead29810a18a113bd29d54667825fb0c4a318e18087cc03e1d33ffc580b27350f565551e00b0046260b46ab7433f3f0e8ed6d", "1b06ab72a39593f2927cbef97701cae7c060bdba"},
+		{"797ad5fcedd17ddc3ca34dd3fdd3726420ac074ac98f0cd0f1c653e5925e2d25490976c17e2e215b00a78edcab641f0e3191fa70", "f44b67b54bb362be5663455a7db1732142657a81"},
+		{"60d494246563cde9c23447dd901ae05dd172ec6c06db9ba4edaee069d723004e921b0c0076745c8e0da7fdfdbdc3333b3fc66c6e", "346205d60371f41f912cb3518ffe87b590ec98a7"},
+		{"ffeb01ca878d130c7e247e3b42cba5c7ef5606eed20ca237a8c06de5a78bd1c903194fb1e3c3d25a1ef364ef5a9cffb657244369", "8e09302381ca897db5de727d0e53cc5dcae9de00"},
+	}
+	for i, v := range vectors {
+		in, err := hex.DecodeString(v[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts := uint32(in[48]) | uint32(in[49])<<8 | uint32(in[50])<<16 | uint32(in[51])<<24
+		if got := hex.EncodeToString(hashF13Player(in[:32], in[32:48], ts)); got != v[1] {
+			t.Fatalf("player f13[%d] = %s, want %s", i, got, v[1])
+		}
+		// 稀疏栈尾巴必须保持不同，防止两条尾巴再次被统一。
+		if got := hex.EncodeToString(hashF13V5(in[:32], in[32:48], ts)); got == v[1] {
+			t.Fatalf("v5 f13[%d] unexpectedly equals player f13", i)
+		}
+	}
+}
+
+// PLAYER medusa 的 key/packed 随机量按 31 位掩码：最高位不得
+// 影响封包形状（与 messageRandom 同口径）。
+func TestMedusaPlayerEntropyMasked(t *testing.T) {
+	id := V5Identity{DeviceID: "7000000000000000001", VersionName: "7.3.9.32", Channel: "xiaomi_8662_64", OSVersion: "14", DeviceType: "23127PN0CC"}
+	body := []byte(`{"req_type":1}`)
+	hi := Entropy{MessageRandom: 0x89abcdef, Random: 0x89abcdef, PackedRandom: 0x89abcdef}
+	lo := Entropy{MessageRandom: 0x09abcdef, Random: 0x09abcdef, PackedRandom: 0x09abcdef}
+	a := assembleMedusaV5Player("aid=8662&ts=1700000000", body, 1_700_000_000, id, hi)
+	b := assembleMedusaV5Player("aid=8662&ts=1700000000", body, 1_700_000_000, id, lo)
+	if a != b {
+		t.Fatal("player medusa must mask entropy randoms to 31 bits")
 	}
 }

@@ -25,6 +25,10 @@ type DeviceProfile struct {
 	DeviceID    string `json:"device_id_str,omitempty"`
 	InstallID   string `json:"install_id_str,omitempty"`
 	DeviceToken string `json:"device_token,omitempty"`
+	// KlinkEgdi 是注册响应下发的 klink_egdi（官方 applog_stats
+	// 持久化项）：公共参数 query 与 applog 请求头出示它，
+	// 每次注册响应带新值时覆盖。CLI 从不打印。
+	KlinkEgdi string `json:"klink_egdi,omitempty"`
 	// TTReq、StoreRegion 和 StoreRegionSrc 是服务端设置的 cookie，
 	// 后续请求会原样带上。
 	TTReq          string `json:"ttreq,omitempty"`
@@ -52,19 +56,32 @@ type IdentityState struct {
 	// unified-enriched 是 v1.0.8 短暂使用的旧播放注册形状存量。
 	Registration string `json:"registration,omitempty"`
 	RegisteredAt int64  `json:"registered_at,omitempty"`
+	// ApkFirstInstallTime 是 apk_first_install_time（Unix 毫秒）：
+	// 首次安装时刻，跨注册/续期/手动重置/自动轮换保持不变，
+	// 与官方 PackageInfo.firstInstallTime 语义一致。旧档案以
+	// CreatedAt/RegisteredAt 播种。
+	ApkFirstInstallTime int64 `json:"apk_first_install_time,omitempty"`
+	// OAIDQueryTimes 是 OAID 对象 query_times 的持久化计数：
+	// 每次注册尝试 +1，OAID 值本身（DeviceProfile.OAID）跨
+	// 注册保持不变。存量已注册身份播种为 1。
+	OAIDQueryTimes int `json:"oaid_query_times,omitempty"`
 	// ManualResetPending 表示用户已在「我的」明确要求重置，但注册
 	// 尚未完成；进程重启后可继续完成这一次用户授权的注册。
 	ManualResetPending bool `json:"manual_reset_pending,omitempty"`
 
-	ChannelPreferred string                        `json:"channel_preferred,omitempty"`
+	ChannelPreferred string `json:"channel_preferred,omitempty"`
 	// ChannelPreferredConfig 是记录首选时的 AB 配置播放路径；
 	// 配置变化后 AB 置前重新生效一轮。
-	ChannelPreferredConfig string `json:"channel_preferred_config,omitempty"`
-	Channels         map[string]ChannelHealthState `json:"channels,omitempty"`
-	LocalVerdict     int32                         `json:"local_verdict,omitempty"`
-	LocalVerdictAt   int64                         `json:"local_verdict_at,omitempty"`
-	LocalVerdictTTL  int64                         `json:"local_verdict_ttl_ms,omitempty"`
-	LastLocalProbeAt int64                         `json:"last_local_probe_at,omitempty"`
+	ChannelPreferredConfig string                        `json:"channel_preferred_config,omitempty"`
+	Channels               map[string]ChannelHealthState `json:"channels,omitempty"`
+	// QuotaSpent 是已废除的配额预轮换标记，仅为旧档案兼容
+	// 保留：恒 false、装载时忽略，永不触发轮换（身份复用，
+	// 轮换只由整链全空一轮触发，2026-12-16）。
+	QuotaSpent       bool  `json:"quota_spent,omitempty"`
+	LocalVerdict     int32 `json:"local_verdict,omitempty"`
+	LocalVerdictAt   int64 `json:"local_verdict_at,omitempty"`
+	LocalVerdictTTL  int64 `json:"local_verdict_ttl_ms,omitempty"`
+	LastLocalProbeAt int64 `json:"last_local_probe_at,omitempty"`
 
 	// RegistrationAttempts 是最近一小时内的注册尝试时刻；自动
 	// 注册受小时上限与失败退避约束，用户手动重置不受惩罚性冷却
@@ -77,6 +94,26 @@ type IdentityState struct {
 	// 端点的 110001 与整轮播放全空；非关键接口失败不计数。达到
 	// 阈值后通过 ErrManualResetRecommended 提示用户手动重置，
 	// LastManualResetPromptAt 限制提示频率。
+	// LogSettingsAt/LogSettingsRetryAt 是注册后 log_settings
+	// 拉取的成功时刻与节流退避时刻（Unix 毫秒）。
+	LogSettingsAt      int64 `json:"log_settings_at,omitempty"`
+	LogSettingsRetryAt int64 `json:"log_settings_retry_at,omitempty"`
+	// AppAlertCheckAt/AppLogAt 是 applog 信任链节流时刻；
+	// RefreshRetryAt 是 6h 同身份续期失败退避时刻。
+	AppAlertCheckAt int64 `json:"app_alert_check_at,omitempty"`
+	AppLogAt        int64 `json:"app_log_at,omitempty"`
+	RefreshRetryAt  int64 `json:"refresh_retry_at,omitempty"`
+
+	// DanmakuProfile 是弹幕专用匿名身份（2026-12-16 探针实证：
+	// 服务端弹幕采样档位按身份确定性分桶——同一集同一呈现，
+	// 多数身份只下发 1 条、约四成身份下发上报量的两到三成，
+	// 跨集一致且稳定；呈现变体 klink/x-tt-dt/cookie/窗内翻页
+	// 均不改变条数）。主身份低产时优选一台高产身份专供弹幕
+	// 流并长期复用，不影响播放/目录主身份。DanmakuSearchAt
+	// 是上次优选搜索时刻，失败后 24 小时内不重复注册搜索。
+	DanmakuProfile  *DeviceProfile `json:"danmaku_profile,omitempty"`
+	DanmakuSearchAt int64          `json:"danmaku_search_at,omitempty"`
+
 	IdentityFailureStreak   int    `json:"identity_failure_streak,omitempty"`
 	LastIdentityFailureAt   int64  `json:"last_identity_failure_at,omitempty"`
 	LastIdentityFailureKind string `json:"last_identity_failure_kind,omitempty"`
