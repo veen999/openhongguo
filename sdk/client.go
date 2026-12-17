@@ -59,7 +59,17 @@ type Client struct {
 	// statePersistMu/Timer 防抖保存通道健康与本地判定。
 	statePersistMu    sync.Mutex
 	statePersistTimer *time.Timer
-	trustChainTimer   *time.Timer
+	// trustChainTimer/Seq 由 guestMu 保护：Seq 是定时器代际，
+	// 重置停表时递增，已排队等 guestMu 的旧回调据此自废，
+	// 不与新表并行成双链（见 applog.go）。
+	trustChainTimer *time.Timer
+	trustChainSeq   uint64
+	// identityGen 是身份代际栅栏：每次重置/轮换开始（resetter.mu
+	// 内）递增。在飞的旧身份工作（通道健康、本地判定、身份异常
+	// 计数、模型缓存写入）捕获开始时的代际，写回前代际已变即
+	// 作废，绝不把旧身份的结论记到新身份上；自动轮换据此单飞
+	// （见 rotation.go / reset.go）。
+	identityGen atomic.Uint64
 	// lastLocalProbeAtMs 是上次后台本地探测开始时刻（持久化），
 	// 限制探测频率，冷启动不齐射、不反复扫通道。
 	lastLocalProbeAtMs atomic.Int64
@@ -142,6 +152,7 @@ type Client struct {
 	autoRotate             atomic.Bool
 	rotationMu             sync.Mutex
 	rotationAllEmptyStreak int
+	rotationStreakGen      uint64 // 全空连击所属身份代际，换代际即清零重计
 	rotationCooldownUntil  time.Time
 	rotationCount          int
 	lastAutoRotationAtMs   atomic.Int64

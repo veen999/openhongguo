@@ -178,6 +178,15 @@ func (c *Client) localVerdictFresh() (int32, bool) {
 // 时，可用 → 生效本地，不可用 → 生效 unidbg。锚点不是本地时只记
 // 判定，不动生效方式（生效方式跟随用户选择）。
 func (c *Client) recordLocalVerdict(alive bool) {
+	c.recordLocalVerdictGen(alive, c.identityGeneration())
+}
+
+// recordLocalVerdictGen 同 recordLocalVerdict，但结论绑身份代际：
+// 探测/取址开始后身份已换时结论作废，不记到新身份上。
+func (c *Client) recordLocalVerdictGen(alive bool, gen uint64) {
+	if gen != c.identityGeneration() {
+		return
+	}
 	if alive {
 		c.localVerdict.Store(localVerdictAlive)
 	} else {
@@ -207,6 +216,13 @@ func (c *Client) clearLocalVerdict() {
 // recordLocalProvisionalDown 记录播放单次失败的临时判定：短有效期
 // 内后续播放直接走远程，后台完整复核随后给出确认判定覆盖它。
 func (c *Client) recordLocalProvisionalDown() {
+	c.recordLocalProvisionalDownGen(c.identityGeneration())
+}
+
+func (c *Client) recordLocalProvisionalDownGen(gen uint64) {
+	if gen != c.identityGeneration() {
+		return
+	}
 	c.localVerdict.Store(localVerdictDown)
 	c.localVerdictAtMs.Store(c.clock().UnixMilli())
 	c.localVerdictTTLMs.Store(localProvisionalDownTTL.Milliseconds())
@@ -269,6 +285,7 @@ func (c *Client) localChannelsAlive(ctx context.Context, episodeID string) bool 
 	defer cancel()
 	probeCtx = withResignBypass(probeCtx)
 	probeCtx = withLocalConfirm(probeCtx)
+	probeCtx = c.withIdentityGeneration(probeCtx)
 	// 探活不换身份（身份复用）：全空只记本地不可用判定，
 	// 轮换只由前台取址连续多轮全空触发。
 	pb, err := c.playbackIdentity(probeCtx)
@@ -341,6 +358,7 @@ func (c *Client) launchLocalProbeForce(episodeID string, confirm, force bool) {
 		jobConfirm, jobEpisode := confirm, episodeID
 		for {
 			jobEpoch := c.userActionEpoch.Load()
+			jobGen := c.identityGeneration()
 			c.lastLocalProbeAtMs.Store(c.clock().UnixMilli())
 			c.schedulePersistIdentityState()
 			if c.signingMode() == SigningModeLocal {
@@ -354,7 +372,7 @@ func (c *Client) launchLocalProbeForce(episodeID string, confirm, force bool) {
 					// 后的生效方式；新纪元的复核已由确认入口排队，
 					// 会在下面的排队补跑里按新纪元给出新判定。
 					if c.userActionEpoch.Load() == jobEpoch {
-						c.recordLocalVerdict(alive)
+						c.recordLocalVerdictGen(alive, jobGen)
 					}
 				} else {
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -362,8 +380,9 @@ func (c *Client) launchLocalProbeForce(episodeID string, confirm, force bool) {
 					// 签名会把探活请求也签成远程的，本地没恢复也会
 					// 误判为已恢复。
 					ctx = withResignBypass(ctx)
-					if c.localChannelsAlive(ctx, jobEpisode) {
-						c.recordLocalVerdict(true)
+					if c.localChannelsAlive(ctx, jobEpisode) &&
+						c.userActionEpoch.Load() == jobEpoch && jobGen == c.identityGeneration() {
+						c.recordLocalVerdictGen(true, jobGen)
 						c.localFailCount.Store(0)
 					}
 					cancel()
@@ -404,9 +423,19 @@ func (c *Client) confirmLocalOrFlipAsyncForce() {
 // 「可用」判定并清零失败计数；远程成功则后台探测本地是否已恢复，
 // 恢复则切回本地（下一次取址生效）。
 func (c *Client) noteResolveSuccess(mode int32, episodeID string) {
+	c.noteResolveSuccessGen(mode, episodeID, c.identityGeneration())
+}
+
+// noteResolveSuccessGen 同 noteResolveSuccess，结论绑身份代际：
+// 取址途中身份已换时，旧身份的成功不记新身份的可用判定，
+// 也不为新身份触发恢复探测。
+func (c *Client) noteResolveSuccessGen(mode int32, episodeID string, gen uint64) {
+	if gen != c.identityGeneration() {
+		return
+	}
 	if mode == SigningModeLocal {
 		c.localFailCount.Store(0)
-		c.recordLocalVerdict(true)
+		c.recordLocalVerdictGen(true, gen)
 		return
 	}
 	// 只有生效方式真的在远程（已翻转）才需要恢复探测；单次抖动

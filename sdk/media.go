@@ -62,10 +62,15 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, opts Pla
 	} else {
 		c.evictPlaybackModel(episodeID)
 	}
+	ctx = c.withIdentityGeneration(ctx)
 	playback, err := c.resolvePlaybackOnce(ctx, episodeID, opts)
 	if playback != nil {
 		if opts.Speculative || opts.RefreshModel {
-			c.storePlaybackModel(episodeID, playback)
+			// 代际已变（途中换身份）时不写模型缓存：分不清模型
+			// 出自新旧哪台身份，保守不缓存，下次实测。
+			if c.identityGenCurrent(ctx) {
+				c.storePlaybackModel(episodeID, playback)
+			}
 		}
 		c.noteIdentitySuccess(ctx, "playback_empty", "device_rejected")
 		return playback, err
@@ -86,6 +91,16 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, opts Pla
 }
 
 func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts PlaybackOptions) (*model.Playback, error) {
+	startGen := c.identityGeneration()
+	// successGen 给出成功结论应绑的代际：本请求内轮换过则成功
+	// 出自新身份（当前代际）；未轮换则绑开始代际，途中被并发
+	// 重置时结论作废。
+	successGen := func(rotated bool) uint64 {
+		if rotated {
+			return c.identityGeneration()
+		}
+		return startGen
+	}
 	// 投机取址（预加载/预热）：单遍取址链、失败即返。永不轮换
 	// 身份、不重试、不远程兜底——预加载全空换掉正在播的身份
 	// 正是每集轮换的来源之一；切集时前台取址再走完整编排。
@@ -101,11 +116,11 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 					playCtx, cancel = context.WithTimeout(playCtx, localPlayAttemptTimeout)
 					defer cancel()
 				}
-				playback, err, _ := c.resolveLocalWithRotation(ctx, func() (*model.Playback, error, bool) {
+				playback, err, rotated := c.resolveLocalWithRotation(ctx, func() (*model.Playback, error, bool) {
 					return c.resolvePlaybackChainOutcome(playCtx, episodeID, SigningModeLocal, opts)
 				}, false)
 				if playback != nil {
-					c.noteResolveSuccess(SigningModeLocal, episodeID)
+					c.noteResolveSuccessGen(SigningModeLocal, episodeID, successGen(rotated))
 				}
 				return playback, err
 			}
@@ -113,7 +128,7 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 		mode := c.effectiveSigningMode()
 		playback, err := c.resolvePlaybackChain(ctx, episodeID, mode, opts)
 		if playback != nil && mode == SigningModeLocal {
-			c.noteResolveSuccess(mode, episodeID)
+			c.noteResolveSuccessGen(mode, episodeID, startGen)
 		}
 		return playback, err
 	}
@@ -127,7 +142,7 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 		mode := c.effectiveSigningMode()
 		playback, err := c.resolvePlaybackChain(ctx, episodeID, mode, opts)
 		if playback != nil {
-			c.noteResolveSuccess(mode, episodeID)
+			c.noteResolveSuccessGen(mode, episodeID, startGen)
 			return playback, err
 		}
 		if errors.Is(err, ErrDeviceRejected) || ctx.Err() != nil {
@@ -138,7 +153,7 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 		}
 		playback, err = c.resolvePlaybackChain(ctx, episodeID, mode, opts)
 		if playback != nil {
-			c.noteResolveSuccess(mode, episodeID)
+			c.noteResolveSuccessGen(mode, episodeID, startGen)
 		}
 		return playback, err
 	}
@@ -148,7 +163,7 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 	if verdict, fresh := c.localVerdictFresh(); fresh && verdict == localVerdictDown {
 		playback, err := c.resolvePlaybackChain(ctx, episodeID, SigningModeUnidbg, opts)
 		if playback != nil {
-			c.noteResolveSuccess(SigningModeUnidbg, episodeID)
+			c.noteResolveSuccessGen(SigningModeUnidbg, episodeID, startGen)
 			return playback, err
 		}
 		// 本地重试必须绕过传输层重签：生效方式此刻是 unidbg，不
@@ -163,9 +178,10 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 		}
 		// 补试走轮换编排：连续多轮全空才被动轮换（身份复用），
 		// 判定 Down 不再是死等。
-		playback, err, _ = c.resolveLocalWithRotation(ctx, tryLocal, true)
+		var rotated bool
+		playback, err, rotated = c.resolveLocalWithRotation(ctx, tryLocal, true)
 		if playback != nil {
-			c.noteResolveSuccess(SigningModeLocal, episodeID)
+			c.noteResolveSuccessGen(SigningModeLocal, episodeID, successGen(rotated))
 		}
 		return playback, err
 	}
@@ -189,9 +205,9 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 		}
 		return c.resolvePlaybackChainOutcome(playCtx, episodeID, SigningModeLocal, opts)
 	}
-	playback, err, _ := c.resolveLocalWithRotation(ctx, attemptLocal, true)
+	playback, err, rotated := c.resolveLocalWithRotation(ctx, attemptLocal, true)
 	if playback != nil {
-		c.noteResolveSuccess(SigningModeLocal, episodeID)
+		c.noteResolveSuccessGen(SigningModeLocal, episodeID, successGen(rotated))
 		return playback, err
 	}
 	if errors.Is(err, ErrDeviceRejected) {
@@ -201,25 +217,26 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 	if ctx.Err() != nil {
 		return nil, localErr
 	}
-	// 传输层重签按生效方式判定：远程兜底期间临时切生效方式。
-	oldEff := c.effSignMode.Swap(SigningModeUnidbg)
+	// 远程兜底只对本请求强制重签（ctx force，见
+	// resolvePlaybackChainOutcome 按 mode 归一化）：绝不 swap
+	// 全局 effSignMode——并发的本地取址会被连带重签，恢复时的
+	// Store 还会覆盖并发的判定/用户改选。
+	fallbackGen := c.identityGeneration()
 	playback, err = c.resolvePlaybackChain(ctx, episodeID, SigningModeUnidbg, opts)
 	if playback != nil {
-		if c.localFailCount.Add(1) >= 2 {
-			c.recordLocalProvisionalDown()
+		if fallbackGen == c.identityGeneration() && c.localFailCount.Add(1) >= 2 {
+			c.recordLocalProvisionalDownGen(fallbackGen)
 			c.confirmLocalOrFlipAsync()
-		} else {
-			c.effSignMode.Store(oldEff)
+		} else if fallbackGen == c.identityGeneration() {
 			// 试用期身份本地空返是常态：后台复核间隔复探等它养过
 			// 试用期记可用判定，这条不算抖动误报，照常触发。
 			if age := c.playbackIdentityAge(); age >= 0 && age < c.probationWindow {
 				c.confirmLocalOrFlipAsync()
 			}
 		}
-		c.noteResolveSuccess(SigningModeUnidbg, episodeID)
+		c.noteResolveSuccessGen(SigningModeUnidbg, episodeID, fallbackGen)
 		return playback, err
 	}
-	c.effSignMode.Store(oldEff)
 	c.confirmLocalOrFlipAsync()
 	if err != nil {
 		return nil, err
@@ -239,6 +256,16 @@ func (c *Client) resolvePlaybackChain(ctx context.Context, episodeID string, mod
 // resolvePlaybackChainOutcome 同 resolvePlaybackChain，额外报告
 // 本轮是否整链纯空发放（自动轮换的触发判据，见 rotation.go）。
 func (c *Client) resolvePlaybackChainOutcome(ctx context.Context, episodeID string, mode int32, opts PlaybackOptions) (*model.Playback, error, bool) {
+	// 本轮链的通道健康记账绑当前身份代际（见 noteChannelOutcome）。
+	ctx = c.withIdentityGeneration(ctx)
+	// 重签口径按本轮 mode 走 ctx，不看全局 effSignMode：unidbg
+	// 链强制重签、本地/frida 链绕过。全局生效方式只决定策略层
+	// 选哪条链，不该在链内被并发请求改掉或连带污染。
+	if mode == SigningModeUnidbg {
+		ctx = withResignForce(ctx)
+	} else {
+		ctx = withResignBypass(ctx)
+	}
 	if !validID(episodeID) {
 		return nil, fmt.Errorf("invalid episode ID"), false
 	}

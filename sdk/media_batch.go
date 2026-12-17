@@ -71,8 +71,25 @@ func clonePlaybackModel(pb *model.Playback) *model.Playback {
 	out := *pb
 	if pb.Streams != nil {
 		out.Streams = append([]model.Stream(nil), pb.Streams...)
+		for i := range out.Streams {
+			// BackupURLs 是切片：只拷 Streams 会与缓存/调用方
+			// 共享底层数组，改一处串一处，必须逐流深拷贝。
+			if out.Streams[i].BackupURLs != nil {
+				out.Streams[i].BackupURLs = append([]string(nil), out.Streams[i].BackupURLs...)
+			}
+		}
 	}
 	return &out
+}
+
+// clearPlaybackModelCache 清空模型缓存（换身份时调用，见
+// reset.go）：旧身份取到的地址不带进新身份，重置/轮换后的
+// 取址必须实测，不能被旧模型掩盖。
+func (c *Client) clearPlaybackModelCache() {
+	cache := c.modelCache()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	cache.entries = map[string]playbackModelEntry{}
 }
 
 // playbackModelErr 是缓存命中时与现场取址一致的伴随错误：加密
@@ -203,6 +220,9 @@ func (c *Client) ResolvePlaybackBatch(ctx context.Context, ids []string) (map[st
 // 重取续期，续期失败仍返回旧模型。frida 方式无批量签名协议，
 // 逐集单集解析（投机时同样单遍）。
 func (c *Client) ResolvePlaybackBatchWithOptions(ctx context.Context, ids []string, opts PlaybackOptions) (map[string]*model.Playback, map[string]error) {
+	// 本批结论（批量通道健康、模型缓存写入）绑开始时身份代际：
+	// 途中换身份则旧结论不落到新身份上。
+	batchGen := c.identityGeneration()
 	playbacks := make(map[string]*model.Playback)
 	errs := make(map[string]error)
 	seen := make(map[string]bool, len(ids))
@@ -276,7 +296,9 @@ func (c *Client) ResolvePlaybackBatchWithOptions(ctx context.Context, ids []stri
 			fallback.RefreshModel = true
 			pb, err := c.ResolvePlayback(ctx, id, fallback)
 			if pb != nil {
-				c.storePlaybackModel(id, pb)
+				if batchGen == c.identityGeneration() {
+					c.storePlaybackModel(id, pb)
+				}
 				playbacks[id] = pb
 			} else if stalePB, ok := stale[id]; ok {
 				playbacks[id] = stalePB
@@ -309,20 +331,24 @@ func (c *Client) ResolvePlaybackBatchWithOptions(ctx context.Context, ids []stri
 				// 200 空响应体在 doRaw 里映射为 ErrAnonymousLimited：
 				// 批量通道空发放，记 down；其余错误（传输/上下文）
 				// 不归咎于通道，只收口本块。
-				if errors.Is(err, ErrAnonymousLimited) {
+				if errors.Is(err, ErrAnonymousLimited) && batchGen == c.identityGeneration() {
 					c.channels.recordEmpty(channelV5Batch, c.clock())
 				}
 				settleMissing(chunk, err)
 				continue
 			}
 			got, missing := parseBatchPlayback(raw, chunk)
-			if len(got) == 0 {
-				c.channels.recordEmpty(channelV5Batch, c.clock())
-			} else {
-				c.channels.recordSuccess(channelV5Batch, c.clock(), c.configPlaybackPath())
+			if batchGen == c.identityGeneration() {
+				if len(got) == 0 {
+					c.channels.recordEmpty(channelV5Batch, c.clock())
+				} else {
+					c.channels.recordSuccess(channelV5Batch, c.clock(), c.configPlaybackPath())
+				}
 			}
 			for id, pb := range got {
-				c.storePlaybackModel(id, pb)
+				if batchGen == c.identityGeneration() {
+					c.storePlaybackModel(id, pb)
+				}
 				playbacks[id] = pb
 			}
 			settleMissing(missing, nil)

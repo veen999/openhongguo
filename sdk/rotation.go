@@ -61,9 +61,16 @@ func (c *Client) AutoRotateIdentity() bool {
 }
 
 // noteChainAllEmpty 累计一轮整链纯空发放，返回累计连续轮数。
+// 连击绑身份代际：换过身份后旧连击不带进新身份（并发请求在
+// 旧身份上攒的轮数不能成为轮换新身份的理由）。
 func (c *Client) noteChainAllEmpty() int {
+	gen := c.identityGeneration()
 	c.rotationMu.Lock()
 	defer c.rotationMu.Unlock()
+	if c.rotationStreakGen != gen {
+		c.rotationStreakGen = gen
+		c.rotationAllEmptyStreak = 0
+	}
 	c.rotationAllEmptyStreak++
 	return c.rotationAllEmptyStreak
 }
@@ -107,26 +114,34 @@ func (c *Client) noteRotationOutcome(success bool) {
 // 照常轮换——冷却防的是连环注册，不是把本次取址拖死。
 func (c *Client) rotateIdentity(ctx context.Context) error {
 	budget := maxRotationCooldownWaitInRequest
-	return c.rotateIdentityBudget(ctx, &budget)
+	_, err := c.rotateIdentityBudget(ctx, &budget, c.identityGeneration())
+	return err
 }
 
 // rotateIdentityBudget 同 rotateIdentity，冷却等待从同请求共享
-// 的 budget 里扣：budget 耗尽后轮换不再等待。
-func (c *Client) rotateIdentityBudget(ctx context.Context, budget *time.Duration) error {
+// 的 budget 里扣：budget 耗尽后轮换不再等待。expectedGen 是本
+// 请求攒全空连击时的身份代际：轮换单飞——并发另一路已换过
+// 身份（代际已变）时不再重复注册，返回 rotated=false，调用方
+// 改在新身份上重试整链。
+func (c *Client) rotateIdentityBudget(ctx context.Context, budget *time.Duration, expectedGen uint64) (bool, error) {
 	if wait := c.rotationCooldownWait(); wait > 0 && *budget > 0 {
 		if wait > *budget {
 			wait = *budget
 		}
 		if err := sleepContext(ctx, wait); err != nil {
-			return err
+			return false, err
 		}
 		*budget -= wait
 	}
-	if err := c.resetDevice(ctx, false); err != nil {
+	did, err := c.resetDeviceGen(ctx, false, &expectedGen)
+	if err != nil {
 		if c.logger != nil {
 			c.logger.Printf("anonymous identity auto-rotation failed: %v", err)
 		}
-		return err
+		return false, err
+	}
+	if !did {
+		return false, nil
 	}
 	c.rotationMu.Lock()
 	c.rotationCount++
@@ -137,7 +152,7 @@ func (c *Client) rotateIdentityBudget(ctx context.Context, budget *time.Duration
 	if c.logger != nil {
 		c.logger.Printf("anonymous identity auto-rotated (rotation %d)", count)
 	}
-	return nil
+	return true, nil
 }
 
 // chainAttemptFunc 跑一遍本地取址链，返回模型、错误与本轮是否
@@ -156,6 +171,7 @@ type chainAttemptFunc func() (*model.Playback, error, bool)
 // 返回原全空错误（不把注册错误冒充取址结论）。返回 rotated
 // 报告本次请求内是否发生过轮换（检测/UI 如实展示）。
 func (c *Client) resolveLocalWithRotation(ctx context.Context, attempt chainAttemptFunc, allowRotation bool) (playback *model.Playback, err error, rotated bool) {
+	attemptGen := c.identityGeneration()
 	playback, err, allEmpty := attempt()
 	if playback != nil {
 		c.clearAllEmptyStreak()
@@ -169,6 +185,7 @@ func (c *Client) resolveLocalWithRotation(ctx context.Context, attempt chainAtte
 		return nil, err, false
 	}
 	rotations := 0
+	otherIdentityRetries := 0
 	waitBudget := maxRotationCooldownWaitInRequest
 	// 单次播放请求至多轮换一次（hongguoTV 口径）：轮换后仍
 	// 全空就把失败交回策略层（远程兜底/下一次请求再评估），
@@ -204,14 +221,37 @@ func (c *Client) resolveLocalWithRotation(ctx context.Context, attempt chainAtte
 					}
 					return nil, err, rotated
 				}
-				if rotErr := c.rotateIdentityBudget(ctx, &waitBudget); rotErr != nil {
+				didRotate, rotErr := c.rotateIdentityBudget(ctx, &waitBudget, attemptGen)
+				if rotErr != nil {
 					if rotated {
 						c.noteRotationOutcome(false)
 					}
 					return nil, err, rotated
 				}
+				if !didRotate {
+					// 并发另一路已换过身份（单飞）：不在新身份上
+					// 再注册一台，改用新身份重试整链；只容忍一次，
+					// 身份被反复更换时诚实返回原全空错误。
+					otherIdentityRetries++
+					if otherIdentityRetries > 1 {
+						return nil, err, rotated
+					}
+					attemptGen = c.identityGeneration()
+					consecutiveAllEmpty = 0
+					playback, err, allEmpty = attempt()
+					if playback != nil {
+						c.clearAllEmptyStreak()
+						return playback, err, rotated
+					}
+					if errors.Is(err, ErrDeviceRejected) || ctx.Err() != nil {
+						c.clearAllEmptyStreak()
+						return nil, err, rotated
+					}
+					continue
+				}
 				rotated = true
 				rotations++
+				attemptGen = c.identityGeneration()
 				consecutiveAllEmpty = 0
 				// 新身份立即重试整链，不等重试间隔——发放
 				// 窗口在注册后开头（t0）。

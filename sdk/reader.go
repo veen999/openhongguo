@@ -113,11 +113,17 @@ func (c *Client) fetchToneInfo(ctx context.Context, p *DeviceProfile, bookID str
 //
 // 候选表按 book_id 缓存，逐章播放不重复查音色表；音色表拉不到时
 // 退回只试 0（保持旧行为）且不缓存。
+// audioToneCacheCap 是音色候选表缓存的书数上限：长驻进程逐本
+// 听书时旧实现无界增长。超限淘汰约四分之一（任意序），被淘汰
+// 的书下次重查音色表即可。
+const audioToneCacheCap = 256
+
 func (c *Client) audioToneCandidates(ctx context.Context, p *DeviceProfile, bookID string) []int {
 	c.audioToneMu.Lock()
 	if list, ok := c.audioToneLists[bookID]; ok {
+		out := append([]int(nil), list...)
 		c.audioToneMu.Unlock()
-		return list
+		return out
 	}
 	c.audioToneMu.Unlock()
 	ti, err := c.fetchToneInfo(ctx, p, bookID)
@@ -148,7 +154,16 @@ func (c *Client) audioToneCandidates(ctx context.Context, p *DeviceProfile, book
 	if c.audioToneLists == nil {
 		c.audioToneLists = make(map[string][]int)
 	}
-	c.audioToneLists[bookID] = out
+	if _, ok := c.audioToneLists[bookID]; !ok && len(c.audioToneLists) >= audioToneCacheCap {
+		target := audioToneCacheCap * 3 / 4
+		for id := range c.audioToneLists {
+			if len(c.audioToneLists) <= target {
+				break
+			}
+			delete(c.audioToneLists, id)
+		}
+	}
+	c.audioToneLists[bookID] = append([]int(nil), out...)
 	c.audioToneMu.Unlock()
 	return out
 }

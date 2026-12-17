@@ -523,6 +523,7 @@ func withIdentityPolicy[T any](ctx context.Context, c *Client, policy identityPo
 		return call(ctx)
 	}
 	ctx = context.WithValue(ctx, identityGuardKey{}, true)
+	ctx = c.withIdentityGeneration(ctx)
 	v, err := call(ctx)
 	if err == nil || errors.Is(err, ErrDRMProtected) {
 		switch policy {
@@ -576,6 +577,9 @@ func classifyIdentityFailure(err error, policy identityPolicy) (kind string, def
 // noteIdentitySuccess 只清除 kinds 指定的异常连击：无关端点成功
 // 不能掩盖 video_detail/播放持续失败。没有连击时不做文件 IO。
 func (c *Client) noteIdentitySuccess(ctx context.Context, kinds ...string) {
+	if !c.identityGenCurrent(ctx) {
+		return // 旧身份的成功不清新身份的异常连击
+	}
 	if c.profileStore == nil || c.identityFailureStreak.Load() == 0 {
 		return
 	}
@@ -611,6 +615,9 @@ func (c *Client) noteIdentitySuccess(ctx context.Context, kinds ...string) {
 // noteIdentityFailure 累计一次身份异常并报告是否应提示用户手动
 // 重置。提示有冷却；冷却内只累计、不重复打扰。
 func (c *Client) noteIdentityFailure(ctx context.Context, kind string, definitive bool) bool {
+	if !c.identityGenCurrent(ctx) {
+		return false // 旧身份的失败不累计到新身份
+	}
 	if c.profileStore == nil {
 		return false
 	}

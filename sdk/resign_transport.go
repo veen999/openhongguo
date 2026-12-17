@@ -45,8 +45,12 @@ func withResignForce(ctx context.Context) context.Context {
 }
 
 func (t *resignTransport) Do(ctx context.Context, req *Request) (*Response, error) {
-	if t.client == nil || ctx.Value(resignBypassKey{}) != nil || !isPlaybackRequest(req) ||
-		(t.client.effectiveSigningMode() != SigningModeUnidbg && ctx.Value(resignForceKey{}) == nil) {
+	// ctx force（本请求明确走 unidbg 链）优先于 bypass 与全局
+	// 生效方式；无 force 时 bypass 跳过、否则看全局生效方式。
+	forced := ctx.Value(resignForceKey{}) != nil
+	if t.client == nil || !isPlaybackRequest(req) ||
+		(!forced && (ctx.Value(resignBypassKey{}) != nil ||
+			t.client.effectiveSigningMode() != SigningModeUnidbg)) {
 		return t.next.Do(ctx, req)
 	}
 	if err := t.sign(ctx, req); err != nil {

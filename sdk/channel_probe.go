@@ -47,6 +47,7 @@ func (c *Client) probeOneChannel(ctx context.Context, p *DeviceProfile, name, ep
 }
 
 func (c *Client) probeOneChannelPlayback(ctx context.Context, p *DeviceProfile, name, episodeID string) (*model.Playback, error) {
+	ctx = c.withIdentityGeneration(ctx)
 	var pb *model.Playback
 	var err error
 	switch name {
@@ -94,6 +95,7 @@ func (c *Client) ProbePlaybackChannels(ctx context.Context) map[string]bool {
 	if err != nil {
 		return map[string]bool{}
 	}
+	gen := c.identityGeneration()
 	if verdict, fresh := c.localVerdictFresh(); fresh {
 		results := make(map[string]bool, 3)
 		for _, name := range c.probeChannelOrder(registrationOf(p)) {
@@ -108,7 +110,7 @@ func (c *Client) ProbePlaybackChannels(ctx context.Context) map[string]bool {
 		alive := c.probeOneChannel(ctx, p, name, probeEpisodeID)
 		results[name] = alive
 		if alive {
-			c.recordLocalVerdict(true)
+			c.recordLocalVerdictGen(true, gen)
 			return results
 		}
 	}

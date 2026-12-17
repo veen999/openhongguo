@@ -293,8 +293,12 @@ func validID(id string) bool {
 type Pager struct {
 	fetch func(ctx context.Context, cursor string) (*Page[model.SeriesSummary], error)
 	seen  map[string]struct{}
-	next  string
-	done  bool
+	// cursors 记录已用过的请求游标：服务端回同游标（或游标成环）
+	// 时下一页必然重复，旧实现只看 HasMore 会在 Next 内无限
+	// 拉同一页（整页重复行时永不返回）。
+	cursors map[string]struct{}
+	next    string
+	done    bool
 	// Pages 统计目前已拉取的页数。
 	Pages int
 }
@@ -302,7 +306,7 @@ type Pager struct {
 // NewPager 基于任意翻页函数构建一个去重的 pager，让只持有接口的调用方（CLI、
 // gomobile）也遵循同样的规则。
 func NewPager(cursor string, fetch func(ctx context.Context, cursor string) (*Page[model.SeriesSummary], error)) *Pager {
-	return &Pager{seen: map[string]struct{}{}, next: cursor, fetch: fetch}
+	return &Pager{seen: map[string]struct{}{}, cursors: map[string]struct{}{}, next: cursor, fetch: fetch}
 }
 
 // DiscoverPager 逐页遍历书城的一个频道，并去掉跨页重复的短剧。
@@ -329,13 +333,24 @@ func (c *Client) SearchPager(query string, opts SearchOptions) *Pager {
 // 只含已知行的页会被跳过，调用方无需特殊处理。
 func (p *Pager) Next(ctx context.Context) (items []model.SeriesSummary, more bool, err error) {
 	for !p.done {
+		if p.cursors == nil {
+			p.cursors = map[string]struct{}{}
+		}
+		if _, used := p.cursors[p.next]; used {
+			p.done = true
+			break
+		}
+		p.cursors[p.next] = struct{}{}
 		page, err := p.fetch(ctx, p.next)
 		if err != nil {
 			return nil, false, err
 		}
 		p.Pages++
 		p.next = page.Cursor
-		p.done = !page.HasMore || page.Cursor == ""
+		// 同游标/成环游标：再拉只会重复本页，立即停（本页新行
+		// 照常返回，more=false）。
+		_, cursorReused := p.cursors[page.Cursor]
+		p.done = !page.HasMore || page.Cursor == "" || cursorReused
 		fresh := make([]model.SeriesSummary, 0, len(page.Items))
 		for _, item := range page.Items {
 			if _, ok := p.seen[item.ID]; ok {

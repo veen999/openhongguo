@@ -24,6 +24,15 @@ const (
 	applogTimeout         = 3 * time.Second
 )
 
+// 信任链定时器节拍：首次延迟 5 秒（不阻断业务），之后每
+// trustChainInterval 醒一次跑恢复节拍（各节拍自带节流：
+// alert 15 分钟、app_log 60 秒下限、log_settings/续期 6 小时
+// 在到期后 15 分钟内被拾起）。变量供测试缩短。
+var (
+	trustChainInitialDelay = 5 * time.Second
+	trustChainInterval     = 15 * time.Minute
+)
+
 func (c *Client) applogHeaders(p *DeviceProfile, body []byte) map[string]string {
 	dev := c.deviceOf(p)
 	h := map[string]string{
@@ -67,7 +76,7 @@ func (c *Client) applogEnvelope(p *DeviceProfile, extra map[string]any) []byte {
 		"aid": 8662, "package": "com.phoenix.read",
 		"app_version": "7.4.3.32", "version_code": 74332,
 		"sdk_version": protocol.RegisterSDKVersion,
-		"os": "Android", "device_platform": "android",
+		"os":          "Android", "device_platform": "android",
 		"device_id": p.DeviceID, "install_id": p.InstallID,
 		"cdid": p.CDID, "openudid": p.OpenUDID, "clientudid": p.ClientUDID,
 		"guest_mode": 0, "sdk_flavor": "china",
@@ -168,8 +177,18 @@ func (c *Client) maybeRefreshIdentityLocked(ctx context.Context, p *DeviceProfil
 		}
 		return
 	}
-	// 同身份续期：did/iid 不变（响应不同也不换，防身份漂移），
-	// 只更新 token/klink/cookie 与续期时刻。
+	// 同身份续期核对：响应 did/iid 必须与现身份一致。不同说明
+	// 服务端把这次注册当成了新设备——绝不采纳它的 token/klink/
+	// cookie（那是另一台身份的凭据，混用即画像自相矛盾），也
+	// 不更新续期时刻；按失败退避 1 小时，旧身份原样保留。
+	if registered.DeviceID != p.DeviceID || registered.InstallID != p.InstallID {
+		st.RefreshRetryAt = now.Add(time.Hour).UnixMilli()
+		_ = c.profileStore.Save(ctx, p)
+		if c.logger != nil {
+			c.logger.Printf("identity 6h refresh returned different id, keeping identity, retry after 1h")
+		}
+		return
+	}
 	if registered.DeviceToken != "" {
 		p.DeviceToken = registered.DeviceToken
 	}
@@ -181,32 +200,56 @@ func (c *Client) maybeRefreshIdentityLocked(ctx context.Context, p *DeviceProfil
 	st.RefreshRetryAt = 0
 	_ = c.profileStore.Save(ctx, p)
 	if c.logger != nil {
-		c.logger.Printf("identity 6h refresh ok same_id=%v klink_present=%v",
-			registered.DeviceID == p.DeviceID, p.KlinkEgdi != "")
+		c.logger.Printf("identity 6h refresh ok same_id=true klink_present=%v", p.KlinkEgdi != "")
 	}
 	c.fetchLogSettingsLocked(ctx, p)
 }
 
-// scheduleTrustChainLocked 延迟 5 秒跑恢复节拍（官方 app_log
-// 批量上行本就异步），同进程只排一次；回调内重新 load 档案
-// 并持 guestMu，避免与业务请求争身份。
+// scheduleTrustChainLocked 延迟跑恢复节拍（官方 app_log 批量
+// 上行本就异步），回调内重新 load 档案并持 guestMu，避免与业务
+// 请求争身份。调用方必须持有 guestMu。已有表在跑时不重复排；
+// 回调跑完必须重排下一拍——旧实现表字段永不清空，进程内只跑
+// 一次，6 小时续期/15 分钟 alert 在长驻进程里永不再发生。
 func (c *Client) scheduleTrustChainLocked() {
+	c.scheduleTrustChainAfterLocked(trustChainInitialDelay)
+}
+
+func (c *Client) scheduleTrustChainAfterLocked(delay time.Duration) {
 	if c.trustChainTimer != nil {
 		return
 	}
-	c.trustChainTimer = time.AfterFunc(5*time.Second, func() {
+	c.trustChainSeq++
+	seq := c.trustChainSeq
+	c.trustChainTimer = time.AfterFunc(delay, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		c.guestMu.Lock()
 		defer c.guestMu.Unlock()
-		p, err := c.profileStore.Load(ctx)
-		if err != nil || !guestReady(p) {
-			return
+		if seq != c.trustChainSeq {
+			return // 已被重置停表/新表取代，旧回调自废
 		}
-		ensureIdentityState(p, c.clock())
-		c.maybeRefreshIdentityLocked(ctx, p)
-		c.fetchLogSettingsLocked(ctx, p)
-		c.maybeAppAlertCheckLocked(ctx, p, false)
-		c.maybeAppLogLocked(ctx, p, "session", false)
+		c.trustChainTimer = nil
+		p, err := c.profileStore.Load(ctx)
+		if err == nil && guestReady(p) {
+			ensureIdentityState(p, c.clock())
+			c.maybeRefreshIdentityLocked(ctx, p)
+			c.fetchLogSettingsLocked(ctx, p)
+			c.maybeAppAlertCheckLocked(ctx, p, false)
+			c.maybeAppLogLocked(ctx, p, "session", false)
+		}
+		// 无论本拍是否跑成节拍都重排：档案暂不可用/身份待注册
+		// 时下一拍再试，长驻进程的续期节拍不断链。
+		c.scheduleTrustChainAfterLocked(trustChainInterval)
 	})
+}
+
+// stopTrustChainLocked 停掉信任链定时器（换身份时调用，调用方
+// 持有 guestMu）：递增定时器代际，已触发正等 guestMu 的旧回调
+// 拿到锁后据代际自废，不与新身份的新表并行。
+func (c *Client) stopTrustChainLocked() {
+	c.trustChainSeq++
+	if c.trustChainTimer != nil {
+		c.trustChainTimer.Stop()
+		c.trustChainTimer = nil
+	}
 }

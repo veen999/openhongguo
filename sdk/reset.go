@@ -22,6 +22,27 @@ func (r *deviceResetter) generation() uint64 {
 	return r.gen
 }
 
+// identityGeneration 返回当前身份代际（栅栏值，见 client.go）。
+func (c *Client) identityGeneration() uint64 { return c.identityGen.Load() }
+
+type identityGenKey struct{}
+
+// withIdentityGeneration 把当前身份代际盖进 ctx（已盖则保留原值：
+// 一段工作从开始到写回必须用同一代际判定，途中换身份即作废）。
+func (c *Client) withIdentityGeneration(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(identityGenKey{}).(uint64); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, identityGenKey{}, c.identityGeneration())
+}
+
+// identityGenCurrent 报告 ctx 盖的代际是否仍是当前代际；未盖
+// 代际的旧路径恒为真（由调用方在工作开始时盖章）。
+func (c *Client) identityGenCurrent(ctx context.Context) bool {
+	gen, ok := ctx.Value(identityGenKey{}).(uint64)
+	return !ok || gen == c.identityGeneration()
+}
+
 // noAutoResetKey 标记会话绑定的调用（如首页 cell/change 续页）：
 // 失败应原样上抛，由调用方丢弃会话状态重来。保留该标记是为了
 // 让会话类调用不累计身份异常连击。
@@ -42,8 +63,25 @@ func (c *Client) ResetDevice(ctx context.Context) error {
 }
 
 func (c *Client) resetDevice(ctx context.Context, manual bool) error {
+	_, err := c.resetDeviceGen(ctx, manual, nil)
+	return err
+}
+
+// resetDeviceGen 同 resetDevice；expectedGen 非 nil 时（自动轮换
+// 单飞）在 resetter.mu 内核对代际：代际已变说明并发的另一路已
+// 经换过身份，本次不再重复轮换，返回 did=false 由调用方改在新
+// 身份上重试。代际核对与递增都在 resetter.mu 内，与手动重置
+// 互斥，不存在查完被抢先的窗口。
+func (c *Client) resetDeviceGen(ctx context.Context, manual bool, expectedGen *uint64) (bool, error) {
 	c.resetter.mu.Lock()
 	defer c.resetter.mu.Unlock()
+	if expectedGen != nil && c.identityGeneration() != *expectedGen {
+		return false, nil
+	}
+	// 代际栅栏先行递增：在飞的旧身份工作从这一刻起写回即作废
+	// （健康/判定/异常计数/模型缓存），哪怕注册随后失败、身份
+	// 处于待完成状态，旧结论也不该再落到这台档案上。
+	c.identityGen.Add(1)
 
 	c.guestMu.Lock()
 	defer c.guestMu.Unlock()
@@ -65,11 +103,16 @@ func (c *Client) resetDevice(ctx context.Context, manual bool) error {
 			// 响应带新值时覆盖。
 			ApkFirstInstallTime: old.State.ApkFirstInstallTime,
 			OAIDQueryTimes:      old.State.OAIDQueryTimes,
+			// 弹幕专用身份与主身份独立（采样桶按它自身判定），
+			// 手动重置/自动轮换都保留，深拷贝防与旧档案别名；
+			// 搜索冷却一并保留，不因换主身份重烧注册搜索。
+			DanmakuProfile:  cloneDeviceProfile(old.State.DanmakuProfile),
+			DanmakuSearchAt: old.State.DanmakuSearchAt,
 		}
 		preservedOAID = old.OAID
 		preservedKlink = old.KlinkEgdi
 	} else if err != nil && !errors.Is(err, ErrProfileNotFound) {
-		return err
+		return false, err
 	}
 	if preserved == nil {
 		preserved = &IdentityState{
@@ -81,7 +124,7 @@ func (c *Client) resetDevice(ctx context.Context, manual bool) error {
 
 	p, err := NewAnonymousDeviceProfile(nil, c.clock)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if preservedOAID != "" {
 		p.OAID = preservedOAID
@@ -91,7 +134,7 @@ func (c *Client) resetDevice(ctx context.Context, manual bool) error {
 	p.Device = &dev
 	p.State = preserved
 	if err := c.profileStore.Save(ctx, p); err != nil {
-		return err
+		return false, err
 	}
 
 	// 自动轮换保留与身份无关的策略状态：通道健康/动态首选
@@ -149,12 +192,18 @@ func (c *Client) resetDevice(ctx context.Context, manual bool) error {
 	c.guessMu.Lock()
 	c.guessSession = nil
 	c.guessMu.Unlock()
+	// 播放模型缓存是旧身份取到的地址：换身份后必须实测取址，
+	// 不能被旧模型掩盖（手动重置与自动轮换同口径）。
+	c.clearPlaybackModelCache()
+	// 信任链定时器绑旧身份节拍：停表并递增定时器代际，已排队
+	// 的旧回调自废；新身份下一次 loadOrRegister 重新排表。
+	c.stopTrustChainLocked()
 	if c.signingMode() == SigningModeLocal {
 		c.effSignMode.Store(SigningModeLocal)
 	}
 
 	if err := c.registerIdentityLocked(ctx, p, true); err != nil {
-		return err
+		return false, err
 	}
 	if !manual {
 		c.channels.restore(keepPref, keepPrefConfig, keepChannels)
@@ -170,5 +219,5 @@ func (c *Client) resetDevice(ctx context.Context, manual bool) error {
 	if manual && c.logger != nil {
 		c.logger.Printf("anonymous identity manually reset by user; new unified identity registered")
 	}
-	return nil
+	return true, nil
 }

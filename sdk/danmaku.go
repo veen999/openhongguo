@@ -80,16 +80,49 @@ func (c *Client) ListDanmaku(ctx context.Context, seriesID, episodeID string, op
 		if err != nil {
 			return nil, err
 		}
-		path := fmt.Sprintf(protocol.PathDanmaku, episodeID)
-		ticket := c.clock().UnixMilli()
-		rawQuery, headers := sign.SignPOST(path, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, body, nil)
-		raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+path+"?"+rawQuery, anonymousHeaders(c, p, ticket, headers), body)
+		// 与 CommentList 同一弹幕身份口径（danmaku_yield.go）：
+		// 已有专用身份用它取窗；无专用身份且首窗相对低产时跑
+		// 优选搜索，选出专用身份后用它重取首窗。此前 ListDanmaku
+		// 恒用主身份，专用身份选出来也不生效。
+		fetch := func(profile *DeviceProfile) (*protocol.DanmakuResult, error) {
+			path := fmt.Sprintf(protocol.PathDanmaku, episodeID)
+			ticket := c.clock().UnixMilli()
+			rawQuery, headers := sign.SignPOST(path, protocol.DeviceQueryPairs(c.identity(profile)), ticket, profile.DeviceID, protocol.VersionName, body, nil)
+			raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+path+"?"+rawQuery, anonymousHeaders(c, profile, ticket, headers), body)
+			if err != nil {
+				return nil, err
+			}
+			return protocol.ParseDanmaku(raw)
+		}
+		ensureIdentityState(p, c.clock())
+		profile := p
+		if dp := p.State.DanmakuProfile; guestReady(dp) {
+			profile = dp
+		}
+		res, err := fetch(profile)
 		if err != nil {
 			return nil, err
 		}
-		res, err := protocol.ParseDanmaku(raw)
-		if err != nil {
-			return nil, err
+		if profile == p && opts.Cursor == "" && cur.Start == 0 &&
+			danmakuLowYield(int(res.Total), len(res.Items), cur.Duration) {
+			// 搜索只比首窗条数与报量：用本窗条数合成基线窗，
+			// 候选窗由 searchDanmakuIdentity 用 CommentList
+			// 形状试取（同一 comment_type 20 流）。
+			baseline := &protocol.CommentListResult{
+				Items:         make([]model.CommentItem, len(res.Items)),
+				ReportedCount: int(res.Total),
+			}
+			if _, err := c.searchDanmakuIdentity(ctx, p, episodeID, seriesID,
+				CommentOptions{DurationMs: cur.Duration}, baseline); err == nil {
+				if fresh, ok := c.reloadMainProfile(ctx, identityKey(p)); ok {
+					ensureIdentityState(fresh, c.clock())
+					if dp := fresh.State.DanmakuProfile; guestReady(dp) {
+						if better, err := fetch(cloneDeviceProfile(dp)); err == nil {
+							res = better
+						}
+					}
+				}
+			}
 		}
 		page := &model.DanmakuPage{Items: res.Items, StartMS: res.Start, EndMS: res.End, Total: res.Total}
 		if page.StartMS == 0 && page.EndMS == 0 {

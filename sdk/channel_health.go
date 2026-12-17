@@ -374,6 +374,11 @@ func (c *Client) noteChannelOutcome(ctx context.Context, name string, playback *
 	if ctx.Value(probeNoPoisonKey{}) != nil {
 		return
 	}
+	// 代际栅栏：尝试开始后身份已换（轮换/手动重置），旧身份的
+	// 成败不记进新身份的健康表/首选。
+	if !c.identityGenCurrent(ctx) {
+		return
+	}
 	if playback != nil {
 		// 成功只记健康：PLAYER 单次发放也不标记配额、不预
 		// 轮换（身份复用，轮换只由整链全空一轮触发，见

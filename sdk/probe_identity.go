@@ -40,6 +40,15 @@ func cloneDeviceProfile(p *DeviceProfile) *DeviceProfile {
 		if p.State.RegistrationAttempts != nil {
 			st.RegistrationAttempts = append([]int64(nil), p.State.RegistrationAttempts...)
 		}
+		if p.State.DanmakuProfile != nil {
+			// 弹幕专用身份深拷贝（其自身 State 不再嵌套弹幕身份，
+			// 防别名回流也防无限递归）。
+			dp := cloneDeviceProfile(p.State.DanmakuProfile)
+			if dp.State != nil {
+				dp.State.DanmakuProfile = nil
+			}
+			st.DanmakuProfile = dp
+		}
 		out.State = &st
 	}
 	return &out
