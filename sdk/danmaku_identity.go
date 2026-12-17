@@ -20,17 +20,21 @@ import (
 //
 // 对策：弹幕流专用身份优选。首窗相对低产时注册备选身份逐台
 // 试同一窗，命中相对高产即持久化为弹幕专用身份长期复用；搜索
-// 上限 6 台（另受自动注册小时预算约束，实际台数更少，见
-// reserveDanmakuRegistration），失败 24 小时冷却。播放与目录
-// 主身份不受影响，不轮换、不重置。相对阈值的实测依据与口径
-// 见 danmaku_yield.go（2026-12-18 复测：低档首窗也有几十条，
-// 旧绝对阈值 ≤2/≥6 在真实集数上永不触发/误判高产）。
+// 上限 12 台，走弹幕独立注册预算（12 台/小时，不占主身份
+// 3 台/小时——旧口径候选与主身份共账，盒上主身份注册/轮换后
+// 只能试 0–3 台，顶档约四分之一概率下过半搜索落空，再被
+// 24 小时冷却锁死整天，弹幕只剩单行两三条）。未命中顶档只
+// 冷却 1 小时，预算恢复即在后续集首窗继续搜；已选专用身份
+// 首窗仍低产时同样可重搜替换（保留旧身份作基线，搜不到更好
+// 的不丢）。播放与目录主身份不受影响，不轮换、不重置。相对
+// 阈值的实测依据与口径见 danmaku_yield.go。
 const (
-	danmakuLowYieldReported = 30
-	danmakuLowYieldItems    = 2
-	danmakuHighYieldItems   = 6
-	danmakuSearchMaxTries   = 6
-	danmakuSearchCooldown   = 24 * time.Hour
+	danmakuLowYieldReported   = 30
+	danmakuLowYieldItems      = 2
+	danmakuHighYieldItems     = 6
+	danmakuSearchMaxTries     = 12
+	danmakuCandidateHourlyCap = 12
+	danmakuSearchCooldown     = time.Hour
 )
 
 // fetchCommentWindow 用 p 这台身份拉一个弹幕时间窗。
@@ -65,25 +69,10 @@ func (c *Client) commentWindow(ctx context.Context, main *DeviceProfile, episode
 		if danmakuSearchCoolingDown(main.State.DanmakuSearchAt, now) {
 			return res, nil
 		}
-		mainRes, err := c.fetchCommentWindow(ctx, main, episodeID, seriesID, opts)
-		if err != nil {
-			return res, nil
-		}
-		if len(mainRes.Items) <= len(res.Items) &&
-			!danmakuVeryLowYield(res.ReportedCount, len(res.Items), opts.DurationMs) {
-			// 专用身份仍是已知最优：保留它，只推后下次复核，
-			// 不逐集重复同窗对比、不烧候选注册。
-			c.mergeDanmakuFields(ctx, identityKey(main), nil, now.UnixMilli())
-			return res, nil
-		}
-		best := res
-		if len(mainRes.Items) > len(res.Items) {
-			best = mainRes
-		}
-		if !c.clearDanmakuProfile(ctx, identityKey(main), identityKey(dp)) {
-			return best, nil
-		}
-		return c.searchDanmakuIdentity(ctx, main, episodeID, seriesID, opts, best)
+		// 专用身份首窗仍低产（中档也算）：保留它作基线重搜，
+		// 候选更好才替换，搜不到不丢已有身份。旧口径专用身份
+		// 略高于主身份就推后复核，中档身份被长期锁死。
+		return c.searchDanmakuIdentity(ctx, main, episodeID, seriesID, opts, res)
 	}
 	res, err := c.fetchCommentWindow(ctx, main, episodeID, seriesID, opts)
 	if err != nil || !first {
@@ -117,11 +106,19 @@ func (c *Client) searchDanmakuIdentity(ctx context.Context, main *DeviceProfile,
 		return best, nil
 	}
 	ensureIdentityState(fresh, c.clock())
-	if dp := fresh.State.DanmakuProfile; guestReady(dp) {
+	if dp := fresh.State.DanmakuProfile; guestReady(dp) &&
+		identityKey(dp) != identityKey(main.State.DanmakuProfile) {
+		// 等锁期间另一路刚选出新专用身份：先验它的首窗，
+		// 不低产就直接用，不重复烧候选；仍低产则以它为
+		// 基线继续搜（下方循环，better 才替换）。
 		if res, err := c.fetchCommentWindow(ctx, cloneDeviceProfile(dp), episodeID, seriesID, opts); err == nil {
-			return res, nil
+			if !danmakuLowYield(res.ReportedCount, len(res.Items), opts.DurationMs) {
+				return res, nil
+			}
+			if len(res.Items) > len(best.Items) {
+				best = res
+			}
 		}
-		return best, nil
 	}
 	now := c.clock()
 	if fresh.State.DanmakuSearchAt > 0 && now.UnixMilli()-fresh.State.DanmakuSearchAt < int64(danmakuSearchCooldown/time.Millisecond) {
@@ -137,7 +134,7 @@ func (c *Client) searchDanmakuIdentity(ctx context.Context, main *DeviceProfile,
 		if !c.reserveDanmakuRegistration(ctx, mainKey) {
 			// 自动注册预算/退避不允许：停搜，用已拿到的最优窗。
 			// 此时不记搜索冷却——预算一小时内就恢复，不该被
-			// 24 小时冷却误伤。
+			// 长冷却误伤。
 			break
 		}
 		if try == 0 {
@@ -203,10 +200,12 @@ func (c *Client) mergeDanmakuFields(ctx context.Context, mainKey string, profile
 	return c.profileStore.Save(ctx, p) == nil
 }
 
-// reserveDanmakuRegistration 为一台弹幕候选注册预记自动注册
-// 预算：guestMu 下重载、核对主身份、按小时上限与失败退避
-// 判断（registrationBackoffUntil 自动口径），允许才把本次尝试
-// 记进 RegistrationAttempts 落盘。返回 false 表示不得注册。
+// reserveDanmakuRegistration 为一台弹幕候选注册预记独立预算：
+// guestMu 下重载、核对主身份，按弹幕候选自己的小时上限
+// （danmakuCandidateHourlyCap）判断，允许才把本次尝试记进
+// DanmakuRegistrationAttempts 落盘。不占主身份自动注册账本、
+// 不受主身份失败退避牵连——候选注册失败不影响主身份，预算
+// 耗尽也只是停搜。返回 false 表示不得注册。
 func (c *Client) reserveDanmakuRegistration(ctx context.Context, mainKey string) bool {
 	c.guestMu.Lock()
 	defer c.guestMu.Unlock()
@@ -216,11 +215,18 @@ func (c *Client) reserveDanmakuRegistration(ctx context.Context, mainKey string)
 	}
 	now := c.clock()
 	ensureIdentityState(p, now)
-	if until := registrationBackoffUntil(p.State, now, false); !until.IsZero() {
+	cutoff := now.Add(-registrationWindow).UnixMilli()
+	kept := p.State.DanmakuRegistrationAttempts[:0]
+	for _, at := range p.State.DanmakuRegistrationAttempts {
+		if at > cutoff {
+			kept = append(kept, at)
+		}
+	}
+	p.State.DanmakuRegistrationAttempts = kept
+	if len(kept) >= danmakuCandidateHourlyCap {
 		return false
 	}
-	pruneRegistrationAttempts(p.State, now)
-	p.State.RegistrationAttempts = append(p.State.RegistrationAttempts, now.UnixMilli())
+	p.State.DanmakuRegistrationAttempts = append(kept, now.UnixMilli())
 	return c.profileStore.Save(ctx, p) == nil
 }
 

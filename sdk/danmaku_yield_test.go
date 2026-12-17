@@ -50,8 +50,8 @@ func TestDanmakuYieldThresholdsFromProbe(t *testing.T) {
 	if danmakuCandidateGoodEnough(22, 10, 1015, 57_000) {
 		t.Error("mid-tier candidate 22 vs baseline 10 is still low yield, must keep searching")
 	}
-	if danmakuPersistWorthwhile(12, 11) || !danmakuPersistWorthwhile(48, 11) {
-		t.Error("persist margin must reject marginal candidate, accept clear winner")
+	if danmakuPersistWorthwhile(11, 11) || !danmakuPersistWorthwhile(12, 11) || !danmakuPersistWorthwhile(62, 55) {
+		t.Error("persist must keep any best candidate above baseline (re-search replaces it later)")
 	}
 }
 

@@ -1,9 +1,6 @@
 package sdk
 
-import (
-	"context"
-	"time"
-)
+import "time"
 
 // 弹幕产量档位复测（2026-12-18 沙箱，同一呈现、7 台新注册主身份、
 // 多部剧多集，整集逐窗拉全）：档位是相对的，不是「低产=整集 1 条」。
@@ -92,32 +89,15 @@ func danmakuCandidateGoodEnough(candidate, baseline, reported int, durationMs in
 }
 
 // danmakuPersistWorthwhile 报告最优候选是否值得持久化为专用
-// 身份：须比基线多 25% 以上，边际胜出不锁死长期复用。
+// 身份：只要比基线多就保留最优（冷却仅 1 小时，专用身份仍
+// 低产时可重搜替换，不存在边际胜出锁死；旧口径要求多 25%
+// 以上，低档基线 55、候选 62 的最优台被丢弃且搜索时刻已记，
+// 整天只能用基线身份）。
 func danmakuPersistWorthwhile(best, baseline int) bool {
-	return best*4 > baseline*5
+	return best > baseline
 }
 
 // danmakuSearchCoolingDown 报告优选搜索是否仍在冷却内。
 func danmakuSearchCoolingDown(searchAt int64, now time.Time) bool {
 	return searchAt > 0 && now.UnixMilli()-searchAt < int64(danmakuSearchCooldown/time.Millisecond)
-}
-
-// clearDanmakuProfile 在 guestMu 下重载档案，清掉与 dpKey 相同
-// 的弹幕专用身份（复核判定它已不再优于主身份/产量极低时）。
-// 主身份已变或专用身份已被并发换掉时放弃，不动搜索时刻——
-// 随后 searchDanmakuIdentity 的冷却判断以原搜索时刻为准。
-// 与 mergeDanmakuFields 分开实现，避免改动合并口径。
-func (c *Client) clearDanmakuProfile(ctx context.Context, mainKey, dpKey string) bool {
-	c.guestMu.Lock()
-	defer c.guestMu.Unlock()
-	p, err := c.profileStore.Load(ctx)
-	if err != nil || !guestReady(p) || identityKey(p) != mainKey {
-		return false
-	}
-	ensureIdentityState(p, c.clock())
-	if identityKey(p.State.DanmakuProfile) != dpKey {
-		return false
-	}
-	p.State.DanmakuProfile = nil
-	return c.profileStore.Save(ctx, p) == nil
 }

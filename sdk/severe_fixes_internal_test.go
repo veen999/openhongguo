@@ -54,12 +54,14 @@ func TestDanmakuMergeOnlyDanmakuFieldsUnderGuestMu(t *testing.T) {
 	}
 }
 
-// 弹幕候选注册计自动注册预算：小时上限满时不得再注册。
+// 弹幕候选注册走独立预算：主身份账本满不挡候选，候选自己
+// 的小时上限满才停搜，且不往主身份账本记账。
 func TestDanmakuRegistrationBudget(t *testing.T) {
 	now := time.UnixMilli(1_700_000_000_000).UTC()
 	p := legacyProfile()
 	p.State = &IdentityState{RegistrationAttempts: []int64{
 		now.Add(-time.Minute).UnixMilli(), now.Add(-2 * time.Minute).UnixMilli(),
+		now.Add(-3 * time.Minute).UnixMilli(),
 	}}
 	store := &identityTestStore{p: p}
 	var registers atomic.Int32
@@ -76,14 +78,19 @@ func TestDanmakuRegistrationBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := identityKey(p)
-	if !c.reserveDanmakuRegistration(context.Background(), key) {
-		t.Fatal("third attempt within cap should be allowed")
+	for i := 0; i < danmakuCandidateHourlyCap; i++ {
+		if !c.reserveDanmakuRegistration(context.Background(), key) {
+			t.Fatalf("candidate %d within separate cap should be allowed despite full main ledger", i)
+		}
 	}
 	if len(store.p.State.RegistrationAttempts) != registrationHourlyCap {
-		t.Fatalf("attempts = %d, want cap %d recorded", len(store.p.State.RegistrationAttempts), registrationHourlyCap)
+		t.Fatalf("main attempts = %d, want untouched %d", len(store.p.State.RegistrationAttempts), registrationHourlyCap)
+	}
+	if len(store.p.State.DanmakuRegistrationAttempts) != danmakuCandidateHourlyCap {
+		t.Fatalf("danmaku attempts = %d, want cap %d recorded", len(store.p.State.DanmakuRegistrationAttempts), danmakuCandidateHourlyCap)
 	}
 	if c.reserveDanmakuRegistration(context.Background(), key) {
-		t.Fatal("budget exhausted: reserve must refuse")
+		t.Fatal("danmaku budget exhausted: reserve must refuse")
 	}
 	// 预算满时整场搜索不注册任何候选，返回已有低产窗。
 	best := &protocol.CommentListResult{ReportedCount: 62, Items: make([]model.CommentItem, 1)}

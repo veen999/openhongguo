@@ -103,8 +103,9 @@ func (c *Client) ListDanmaku(ctx context.Context, seriesID, episodeID string, op
 		if err != nil {
 			return nil, err
 		}
-		if profile == p && opts.Cursor == "" && cur.Start == 0 &&
-			danmakuLowYield(int(res.Total), len(res.Items), cur.Duration) {
+		if opts.Cursor == "" && cur.Start == 0 &&
+			danmakuLowYield(int(res.Total), len(res.Items), cur.Duration) &&
+			!danmakuSearchCoolingDown(p.State.DanmakuSearchAt, c.clock()) {
 			// 搜索只比首窗条数与报量：用本窗条数合成基线窗，
 			// 候选窗由 searchDanmakuIdentity 用 CommentList
 			// 形状试取（同一 comment_type 20 流）。

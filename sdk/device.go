@@ -110,9 +110,15 @@ type IdentityState struct {
 	// 跨集一致且稳定；呈现变体 klink/x-tt-dt/cookie/窗内翻页
 	// 均不改变条数）。主身份低产时优选一台高产身份专供弹幕
 	// 流并长期复用，不影响播放/目录主身份。DanmakuSearchAt
-	// 是上次优选搜索时刻，失败后 24 小时内不重复注册搜索。
+	// 是上次优选搜索时刻，搜索后 1 小时内不重复注册搜索。
 	DanmakuProfile  *DeviceProfile `json:"danmaku_profile,omitempty"`
 	DanmakuSearchAt int64          `json:"danmaku_search_at,omitempty"`
+	// DanmakuRegistrationAttempts 是弹幕候选注册的独立小时账本：
+	// 候选不占主身份自动注册预算（3 台/小时），否则主身份注册/
+	// 轮换把预算吃光后优选只能试 0–3 台，顶档命中率不足一半
+	// 还被 24 小时冷却锁死（2026-12-18 探针：12 台新身份首窗
+	// 47–62 低档 8 台、159 中档 1 台、180 顶档 3 台）。
+	DanmakuRegistrationAttempts []int64 `json:"danmaku_registration_attempts,omitempty"`
 
 	IdentityFailureStreak   int    `json:"identity_failure_streak,omitempty"`
 	LastIdentityFailureAt   int64  `json:"last_identity_failure_at,omitempty"`
