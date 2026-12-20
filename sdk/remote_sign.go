@@ -28,9 +28,13 @@ const (
 	SigningModeFrida  = 2
 )
 
+// 内置远程入口统一走主服务 HTTPS 转发（2026-12-20 实测：旧
+// taihe 直连端口 8028/8056 已空回复下线；新入口 unidbg/ready 与
+// frida/info 均 200）。转发路径与旧直连一致：unidbg 追加
+// /feature-hash，frida 追加 /info、/sign，请求/响应格式不变。
 const (
-	unidbgSignerEndpoint = "http://taihe.678120.cn:8028"
-	fridaSignerEndpoint  = "http://taihe.678120.cn:8056"
+	unidbgSignerEndpoint = "https://hg.678120.cn:8888/api/v1/signers/unidbg"
+	fridaSignerEndpoint  = "https://hg.678120.cn:8888/api/v1/signers/frida"
 )
 
 // signatureHeaderNames 是签名服务必须返回的六个签名头（小写名）。
