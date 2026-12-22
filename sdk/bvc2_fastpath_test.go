@@ -138,3 +138,90 @@ func TestFallbackAPIParse(t *testing.T) {
 		t.Fatalf("fb2=%+v err=%v", fb2, err)
 	}
 }
+
+// 链短路：无首选时首个全 bvc2 即停，剩余通道不串行空跑。
+func TestPlaybackChainShortCircuitsOnByteVC2(t *testing.T) {
+	var calls []string
+	mk := func(name string, pb *model.Playback, err error) playbackChainAttempt {
+		return playbackChainAttempt{name, func() (*model.Playback, error) {
+			calls = append(calls, name)
+			return pb, err
+		}}
+	}
+	chain := []playbackChainAttempt{
+		mk(channelMulti, nil, ErrNoPlayableStream),
+		mk(channelDocV5, nil, ErrAnonymousLimited),
+		mk(channelPlayer, bytevc1Playback(), nil),
+	}
+	pb, err, state, short := runPlaybackChainAttempts(context.Background(), chain,
+		chainPlan{}, nil, true, func(a playbackChainAttempt) (*model.Playback, error) { return a.fn() })
+	if pb != nil || !errors.Is(err, ErrNoPlayableStream) || !short ||
+		len(calls) != 1 || !state.sawNoPlayable || state.lastAttempted != channelMulti {
+		t.Fatalf("pb=%v err=%v short=%v calls=%v state=%+v", pb, err, short, calls, state)
+	}
+}
+
+// 首选语义：bvc2 在首选之前出现时继续到首选，首选可播优先
+// 返回；首选空发放后立即短路，不跑首选之后的通道。
+func TestPlaybackChainPreferredBeforeShortCircuit(t *testing.T) {
+	run := func(preferredPB *model.Playback, preferredErr error) (*model.Playback, []string, bool) {
+		var calls []string
+		mk := func(name string, pb *model.Playback, err error) playbackChainAttempt {
+			return playbackChainAttempt{name, func() (*model.Playback, error) {
+				calls = append(calls, name)
+				return pb, err
+			}}
+		}
+		chain := []playbackChainAttempt{
+			mk(channelMulti, nil, ErrNoPlayableStream),
+			mk(channelDocV5, preferredPB, preferredErr),
+			mk(channelPlayer, bytevc1Playback(), nil),
+		}
+		pb, _, _, short := runPlaybackChainAttempts(context.Background(), chain,
+			chainPlan{preferred: channelDocV5}, nil, true,
+			func(a playbackChainAttempt) (*model.Playback, error) { return a.fn() })
+		return pb, calls, short
+	}
+	pb, calls, short := run(bytevc1Playback(), ErrDRMProtected)
+	if pb == nil || short || len(calls) != 2 || calls[1] != channelDocV5 {
+		t.Fatalf("preferred playable: pb=%v short=%v calls=%v", pb, short, calls)
+	}
+	pb, calls, short = run(nil, ErrAnonymousLimited)
+	if pb != nil || !short || len(calls) != 2 {
+		t.Fatalf("preferred empty: pb=%v short=%v calls=%v", pb, short, calls)
+	}
+}
+
+// 短路关闭（检测/备用身份/远程锚点）时保持整链：bvc2 后
+// 的可播通道仍能命中。
+func TestPlaybackChainNoShortCircuitKeepsChain(t *testing.T) {
+	chain := []playbackChainAttempt{
+		{channelMulti, func() (*model.Playback, error) { return nil, ErrNoPlayableStream }},
+		{channelPlayer, func() (*model.Playback, error) { return bytevc1Playback(), nil }},
+	}
+	pb, _, _, short := runPlaybackChainAttempts(context.Background(), chain,
+		chainPlan{}, nil, false, func(a playbackChainAttempt) (*model.Playback, error) { return a.fn() })
+	if pb == nil || short {
+		t.Fatalf("pb=%v short=%v", pb, short)
+	}
+}
+
+// 短路门控：本地锚点（含判定 Down 的 unidbg 链）开；远程
+// 锚点、frida 链、检测与备用身份隔离链关。
+func TestBvc2ShortCircuitGate(t *testing.T) {
+	c := &Client{}
+	c.SetSigningMode("local")
+	if !c.bvc2ShortCircuitEnabled(context.Background(), SigningModeLocal) ||
+		!c.bvc2ShortCircuitEnabled(context.Background(), SigningModeUnidbg) {
+		t.Fatal("local anchor must short-circuit")
+	}
+	if c.bvc2ShortCircuitEnabled(context.Background(), SigningModeFrida) ||
+		c.bvc2ShortCircuitEnabled(withProbeFast(context.Background()), SigningModeLocal) ||
+		c.bvc2ShortCircuitEnabled(withProbeProfile(context.Background(), &DeviceProfile{}), SigningModeLocal) {
+		t.Fatal("frida/probe/alt chain must not short-circuit")
+	}
+	c.SetSigningMode("unidbg")
+	if c.bvc2ShortCircuitEnabled(context.Background(), SigningModeLocal) {
+		t.Fatal("remote anchor must not short-circuit (no dl4 fast path)")
+	}
+}

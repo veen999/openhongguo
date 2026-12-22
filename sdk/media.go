@@ -191,6 +191,11 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 			c.noteResolveSuccessGen(SigningModeUnidbg, episodeID, startGen)
 			return playback, err
 		}
+		if errors.Is(err, ErrNoPlayableStream) {
+			// unidbg 与本地同身份，编码桶已确认全 ByteVC2：
+			// 不再补跑本地整链，直接交 dl=4 快速路径。
+			return nil, err
+		}
 		// 本地重试必须绕过传输层重签：生效方式此刻是 unidbg，不
 		// 绕过的话「本地」请求会被远程签名顶替，测的根本不是本地。
 		// 补试失败隔几秒再重试本地一次（与本地锚点同口径）：判定
@@ -406,33 +411,11 @@ func (c *Client) resolvePlaybackChainOutcome(ctx context.Context, episodeID stri
 			return c.resolvePlaybackViaLegacyScene(ctx, pb, episodeID, "detail")
 		},
 	}
-	type chainAttempt struct {
-		name string
-		fn   func() (*model.Playback, error)
-	}
-	chain := make([]chainAttempt, 0, len(order))
+	chain := make([]playbackChainAttempt, 0, len(order))
 	for _, name := range order {
-		chain = append(chain, chainAttempt{name, attempts[name]})
+		chain = append(chain, playbackChainAttempt{name, attempts[name]})
 	}
-	attempted := map[string]bool{}
-	var lastErr error
-	// allEmpty 跟踪本轮是否整链纯空发放（每条实际尝试的通道都
-	// 回空体/无模型，无传输/业务码等明确错误）：发放是逐通道间
-	// 歇相位，整链空一遍后立刻零等待重扫一遍常能命中刚翻转的
-	// 活通道，不必先等 3 秒重试轮（hongguoTV 机制研究，2026-12-15）。
-	// 有明确错误（身份拒绝/传输/业务码）不重扫——重扫救不了，
-	// 只给身份加压。身份取不到时通道回 (nil, nil) 跳过，同样
-	// 不算空发放、不触发重扫。
-	attemptCount := 0
-	allEmpty := true
-	// sawNoPlayable 记录本轮是否有通道下发了全 ByteVC2 模型：
-	// 它是身份+集编码分桶的确定信号，收口错误必须优先于后续
-	// 通道的空发放——旧逻辑 lastErr 被后跑通道覆盖，bvc2 信号
-	// 丢失，上层只看到空发放、备用身份救援永不触发（盒上
-	// 44/45 集整链失败却只报操作失败，2026-12-23）。
-	sawNoPlayable := false
-	attempt := func(a chainAttempt) (*model.Playback, error) {
-		attempted[a.name] = true
+	attempt := func(a playbackChainAttempt) (*model.Playback, error) {
 		playback, err := c.attemptPlaybackChannel(ctx, a.name, a.fn)
 		if c.logger != nil {
 			result := "empty"
@@ -446,60 +429,137 @@ func (c *Client) resolvePlaybackChainOutcome(ctx context.Context, episodeID stri
 			}
 			c.logger.Printf("playback chain channel=%s result=%s", a.name, result)
 		}
-		if playback == nil {
-			attemptCount++
-			if !isEmptyIssuanceError(err) {
-				allEmpty = false
-			}
-			if errors.Is(err, ErrNoPlayableStream) {
-				sawNoPlayable = true
-			}
-			if err != nil {
-				lastErr = err
+		return playback, err
+	}
+	// 本地锚点确认全 ByteVC2 后立即停链交 dl=4 快速路径，不再
+	// 串行跑剩余大概率空发放的通道（旧路径整链 5s+ 才触发
+	// 快速路径）。首选通道语义不变：首选未尝试前不短路，
+	// 首选可播仍优先返回；检测/备用身份隔离链不短路。
+	playback, err, state, shortCircuited := runPlaybackChainAttempts(
+		ctx, chain, plan, remoteErr, c.bvc2ShortCircuitEnabled(ctx, mode), attempt)
+	if playback != nil {
+		return playback, err, false
+	}
+	if shortCircuited {
+		if c.logger != nil {
+			c.logger.Printf("playback bvc2 short-circuit channel=%s skipped=%d",
+				state.lastAttempted, len(chain)-len(state.attempted))
+		}
+		return nil, ErrNoPlayableStream, false
+	}
+	pureEmpty := state.allEmpty && state.attemptCount > 0 && remoteErr == nil
+	if state.sawNoPlayable {
+		return nil, ErrNoPlayableStream, false
+	}
+	if remoteErr != nil {
+		return nil, remoteErr, false
+	}
+	if state.lastErr != nil {
+		return nil, state.lastErr, pureEmpty
+	}
+	return nil, ErrAnonymousLimited, pureEmpty
+}
+
+type playbackChainAttempt struct {
+	name string
+	fn   func() (*model.Playback, error)
+}
+
+// playbackChainState 记录一轮链尝试的收口判据：纯空发放
+// （重扫/轮换）、全 ByteVC2 信号（优先于空发放收口）、
+// 末次错误与实际尝试集合。
+type playbackChainState struct {
+	attempted     map[string]bool
+	attemptCount  int
+	allEmpty      bool
+	sawNoPlayable bool
+	lastErr       error
+	lastAttempted string
+}
+
+// bvc2ShortCircuitEnabled 报告本轮链确认全 ByteVC2 后能否
+// 立即停链交 dl=4 快速路径：只限本地锚点（快速路径同身份
+// 本地签名；判定 Down 时 unidbg 链同身份同样适用）。frida
+// 异身份、算法检测与备用身份隔离链保持整链语义。
+func (c *Client) bvc2ShortCircuitEnabled(ctx context.Context, mode int32) bool {
+	return c.signingMode() == SigningModeLocal && mode != SigningModeFrida &&
+		!isProbeFast(ctx) && probeProfile(ctx) == nil
+}
+
+// runPlaybackChainAttempts 执行一轮取址链：计划内通道 →
+// 补试健康计划跳过的通道 → 整链纯空时零等待重扫一遍。
+// shortCircuitBvc2 时，确认全 ByteVC2 且首选通道已尝试
+// （或无首选）即停链，剩余通道不再串行空跑；首选未尝试
+// 前继续到首选，首选可播仍优先于 dl=4 快速路径返回。
+func runPlaybackChainAttempts(ctx context.Context, chain []playbackChainAttempt,
+	plan chainPlan, remoteErr error, shortCircuitBvc2 bool,
+	attempt func(playbackChainAttempt) (*model.Playback, error),
+) (*model.Playback, error, *playbackChainState, bool) {
+	state := &playbackChainState{attempted: map[string]bool{}, allEmpty: true}
+	preferredPending := false
+	if plan.preferred != "" && plan.attempt(plan.preferred) {
+		for _, a := range chain {
+			if a.name == plan.preferred {
+				preferredPending = true
+				break
 			}
 		}
-		return playback, err
+	}
+	doAttempt := func(a playbackChainAttempt) (*model.Playback, error, bool) {
+		state.attempted[a.name] = true
+		state.lastAttempted = a.name
+		playback, err := attempt(a)
+		if a.name == plan.preferred {
+			preferredPending = false
+		}
+		if playback == nil {
+			state.attemptCount++
+			if !isEmptyIssuanceError(err) {
+				state.allEmpty = false
+			}
+			if errors.Is(err, ErrNoPlayableStream) {
+				state.sawNoPlayable = true
+			}
+			if err != nil {
+				state.lastErr = err
+			}
+			if shortCircuitBvc2 && state.sawNoPlayable && !preferredPending {
+				return nil, ErrNoPlayableStream, true
+			}
+		}
+		return playback, err, false
 	}
 	for _, a := range chain {
 		if !plan.attempt(a.name) {
 			continue
 		}
-		if playback, err := attempt(a); playback != nil {
-			return playback, err, false
+		if playback, err, short := doAttempt(a); playback != nil || short {
+			return playback, err, state, short
 		}
 	}
 	// 补试被健康计划跳过的通道；上下文已结束时不再发请求。
 	if ctx.Err() == nil && !isProbeFast(ctx) {
 		for _, a := range chain {
-			if attempted[a.name] {
+			if state.attempted[a.name] {
 				continue
 			}
-			if playback, err := attempt(a); playback != nil {
-				return playback, err, false
+			if playback, err, short := doAttempt(a); playback != nil || short {
+				return playback, err, state, short
 			}
 		}
 	}
 	// 整链纯空发放：立刻零等待按同一顺序重扫一遍（只此一次，
 	// 之后才进策略层的 3 秒重试/远程兜底）。frida 远程已明确
 	// 失败时不重扫本地链。
-	if allEmpty && attemptCount > 0 && remoteErr == nil && ctx.Err() == nil && !isProbeFast(ctx) {
+	if state.allEmpty && state.attemptCount > 0 && remoteErr == nil &&
+		ctx.Err() == nil && !isProbeFast(ctx) {
 		for _, a := range chain {
-			if playback, err := attempt(a); playback != nil {
-				return playback, err, false
+			if playback, err, short := doAttempt(a); playback != nil || short {
+				return playback, err, state, short
 			}
 		}
 	}
-	pureEmpty := allEmpty && attemptCount > 0 && remoteErr == nil
-	if sawNoPlayable {
-		return nil, ErrNoPlayableStream, false
-	}
-	if remoteErr != nil {
-		return nil, remoteErr, false
-	}
-	if lastErr != nil {
-		return nil, lastErr, pureEmpty
-	}
-	return nil, ErrAnonymousLimited, pureEmpty
+	return nil, nil, state, false
 }
 
 // registrationOf 返回身份的注册形状（无身份/无状态时为空）。
@@ -578,11 +638,10 @@ func (c *Client) attemptPlaybackChannel(ctx context.Context, name string, attemp
 		// 第二路的入口，先捕获再转 ErrNoPlayableStream。
 		captureBvc2Model(ctx, playback)
 		// 全 ByteVC2 模型等于没取到可播流：不记成功（不当首选）、
-		// 不记空发放（通道对别的集正常，不标 down），整链继续
-		// 换通道重取——同集换通道可能下发 bytevc1/hevc（PLAYER
-		// 通道 2026-12-23 实测 44/45 集五档 bytevc1）。整链都
-		// 只下发 bvc2 时以 ErrNoPlayableStream 收口，不触发
-		// 身份轮换（换身份救不了编码）。
+		// 不记空发放（通道对别的集正常，不标 down），以
+		// ErrNoPlayableStream 收口。本地锚点由链运行器在首选
+		// 尝试后立即短路交 dl=4 快速路径；检测/备用身份/远程
+		// 链继续换通道。永不触发身份轮换（换身份救不了编码）。
 		return nil, ErrNoPlayableStream
 	}
 	c.noteChannelOutcome(ctx, name, playback, err)
@@ -635,6 +694,9 @@ type bvc2FastFetch func(ctx context.Context) (*model.Playback, error)
 // 交备用身份救援。fallback 地址优先用 dl=4 响应自带的，
 // 其次用链内捕获的原模型地址。
 func (c *Client) resolveBvc2FastPath(ctx context.Context, episodeID, capturedFallback string) (*model.Playback, error) {
+	if c.logger != nil {
+		c.logger.Printf("playback bvc2 fast path start")
+	}
 	fastCtx, cancel := context.WithTimeout(withResignBypass(ctx), bvc2FastTimeout)
 	defer cancel()
 	return runBvc2FastPath(fastCtx, capturedFallback,
