@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/beilunyang/openhongguo/internal/drm"
@@ -63,15 +65,23 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, opts Pla
 		c.evictPlaybackModel(episodeID)
 	}
 	ctx = c.withIdentityGeneration(ctx)
+	ctx, bvc2Capture := withBvc2Capture(ctx)
 	playback, err := c.resolvePlaybackOnce(ctx, episodeID, opts)
-	// 全 ByteVC2 是身份+集编码分桶：同身份重试/unidbg 重签都
-	// 改变不了编码桶，前台取址改用播放备用身份救援（主身份
-	// 不动，见 playback_alt.go）。投机取址不注册救援；用户选
-	// frida 时服务身份已是异身份，不再叠加本地备用身份。
+	// 全 ByteVC2 快速路径（2026-12-23 深挖实测）：同主身份
+	// PLAYER device_level=4 一发翻 bytevc1（0.31–0.58s）→
+	// 仍失败用模型 fallback_api 改 codec_type=3 取 bytevc1
+	// 明文 → 最后才备用身份救援（5s+，见 playback_alt.go）。
+	// 同身份无注册成本，投机预加载同样触发，切集不等待；
+	// 备用身份仍只限前台。用户选 frida 时服务身份已是异
+	// 身份，不叠加本地快速路径/备用身份。
 	if playback == nil && errors.Is(err, ErrNoPlayableStream) &&
-		!opts.Speculative && c.signingMode() == SigningModeLocal {
-		if altPB, altErr := c.resolveViaPlaybackAlt(ctx, episodeID, opts); altPB != nil {
-			playback, err = altPB, altErr
+		c.signingMode() == SigningModeLocal {
+		if fastPB, fastErr := c.resolveBvc2FastPath(ctx, episodeID, bvc2Capture.fallbackAPI()); fastPB != nil {
+			playback, err = fastPB, fastErr
+		} else if !opts.Speculative {
+			if altPB, altErr := c.resolveViaPlaybackAlt(ctx, episodeID, opts); altPB != nil {
+				playback, err = altPB, altErr
+			}
 		}
 	}
 	if playback != nil && !playback.HasPlayableStream() {
@@ -564,6 +574,9 @@ func resolveChainOrder(registration, preferred, preferredConfig, configPath stri
 func (c *Client) attemptPlaybackChannel(ctx context.Context, name string, attempt func() (*model.Playback, error)) (*model.Playback, error) {
 	playback, err := attempt()
 	if playback != nil && !playback.HasPlayableStream() {
+		// 全 bvc2 模型本身丢弃，但其 fallback_api 是快速路径
+		// 第二路的入口，先捕获再转 ErrNoPlayableStream。
+		captureBvc2Model(ctx, playback)
 		// 全 ByteVC2 模型等于没取到可播流：不记成功（不当首选）、
 		// 不记空发放（通道对别的集正常，不标 down），整链继续
 		// 换通道重取——同集换通道可能下发 bytevc1/hevc（PLAYER
@@ -574,6 +587,129 @@ func (c *Client) attemptPlaybackChannel(ctx context.Context, name string, attemp
 	}
 	c.noteChannelOutcome(ctx, name, playback, err)
 	return playback, err
+}
+
+// bvc2Capture 捕获本轮取址链里全 ByteVC2 模型的 fallback_api：
+// 链内模型被转 ErrNoPlayableStream 丢弃，快速路径第二路需要
+// 这个地址。只留最近一个带地址的模型。
+type bvc2Capture struct {
+	mu       sync.Mutex
+	fallback string
+}
+
+type bvc2CaptureKey struct{}
+
+func withBvc2Capture(ctx context.Context) (context.Context, *bvc2Capture) {
+	capture := &bvc2Capture{}
+	return context.WithValue(ctx, bvc2CaptureKey{}, capture), capture
+}
+
+func captureBvc2Model(ctx context.Context, pb *model.Playback) {
+	capture, _ := ctx.Value(bvc2CaptureKey{}).(*bvc2Capture)
+	if capture == nil || pb == nil || strings.TrimSpace(pb.FallbackAPI) == "" {
+		return
+	}
+	capture.mu.Lock()
+	capture.fallback = pb.FallbackAPI
+	capture.mu.Unlock()
+}
+
+func (capture *bvc2Capture) fallbackAPI() string {
+	if capture == nil {
+		return ""
+	}
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	return capture.fallback
+}
+
+// bvc2FastTimeout 封顶快速路径两发（实测各 ~0.35s）：投机
+// 预加载触发时不许长尾拖住预取窗口。
+const bvc2FastTimeout = 10 * time.Second
+
+type bvc2FastFetch func(ctx context.Context) (*model.Playback, error)
+
+// resolveBvc2FastPath 全 ByteVC2 同身份快速重取：PLAYER
+// device_level=4 一发 → fallback_api codec_type=3 一发。
+// 任一拿到可播模型即返回；都失败返回 (nil, ErrNoPlayableStream)
+// 交备用身份救援。fallback 地址优先用 dl=4 响应自带的，
+// 其次用链内捕获的原模型地址。
+func (c *Client) resolveBvc2FastPath(ctx context.Context, episodeID, capturedFallback string) (*model.Playback, error) {
+	fastCtx, cancel := context.WithTimeout(withResignBypass(ctx), bvc2FastTimeout)
+	defer cancel()
+	return runBvc2FastPath(fastCtx, capturedFallback,
+		func(fetchCtx context.Context) (*model.Playback, error) {
+			return c.resolvePlaybackViaPlayerLevel(fetchCtx, episodeID, 4)
+		},
+		func(fetchCtx context.Context, fallbackAPI string) (*model.Playback, error) {
+			return c.resolvePlaybackViaFallbackAPI(fetchCtx, episodeID, fallbackAPI)
+		},
+		func(stage string) {
+			if c.logger != nil {
+				c.logger.Printf("playback bvc2 fast path rescued stage=%s", stage)
+			}
+		})
+}
+
+// runBvc2FastPath 是快速路径的顺序编排（可单测）：dl=4 先，
+// fallback 次之，顺序不可换——dl=4 拿到的是完整五档加密
+// 模型，fallback 是明文兜底。
+func runBvc2FastPath(ctx context.Context, capturedFallback string,
+	fetchDL4 bvc2FastFetch,
+	fetchFallback func(ctx context.Context, fallbackAPI string) (*model.Playback, error),
+	onRescue func(stage string)) (*model.Playback, error) {
+	fallbackAPI := strings.TrimSpace(capturedFallback)
+	if pb, err := fetchDL4(ctx); pb != nil {
+		if pb.HasPlayableStream() {
+			if onRescue != nil {
+				onRescue("player-dl4")
+			}
+			return pb, err
+		}
+		if strings.TrimSpace(pb.FallbackAPI) != "" {
+			fallbackAPI = pb.FallbackAPI
+		}
+	}
+	if fallbackAPI == "" || ctx.Err() != nil {
+		return nil, ErrNoPlayableStream
+	}
+	if pb, err := fetchFallback(ctx, fallbackAPI); pb != nil && pb.HasPlayableStream() {
+		if onRescue != nil {
+			onRescue("fallback-api")
+		}
+		return pb, err
+	}
+	return nil, ErrNoPlayableStream
+}
+
+// resolvePlaybackViaFallbackAPI 用模型 fallback_api 改
+// codec_type=3 取 bytevc1 明文流：地址自带签名，只改编码
+// 声明参数（原样 codec_type=4 下发 bvc2，=3 下发 bytevc1，
+// 2026-12-23 ffprobe 实证 hvc1+AAC）。
+func (c *Client) resolvePlaybackViaFallbackAPI(ctx context.Context, episodeID, fallbackAPI string) (*model.Playback, error) {
+	u, err := url.Parse(strings.TrimSpace(fallbackAPI))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return nil, ErrNoPlayableStream
+	}
+	q := u.Query()
+	q.Set("codec_type", "3")
+	u.RawQuery = q.Encode()
+	h := map[string]string{
+		"User-Agent": protocol.PlaybackUserAgent(c.deviceOf(nil)),
+		"Accept":     "application/json",
+	}
+	raw, _, err := c.doRaw(ctx, "GET", u.String(), h, nil)
+	if err != nil {
+		return nil, err
+	}
+	playback, err := protocol.ParseFallbackPlayback(raw, episodeID)
+	if err != nil {
+		return nil, err
+	}
+	if playback.Protected {
+		return playback, ErrDRMProtected
+	}
+	return playback, nil
 }
 
 // tryPlaybackChannel 是 attemptPlaybackChannel 的健康计划版：通道在
@@ -1206,11 +1342,19 @@ func (c *Client) resolvePlaybackViaTab(ctx context.Context, episodeID string) (*
 // legacy one (upstream PR #25; see sign.SignPlaybackPOST for the
 // flip history and the 2026-11-25 probe evidence).
 func (c *Client) resolvePlaybackViaPlayer(ctx context.Context, episodeID string) (*model.Playback, error) {
+	return c.resolvePlaybackViaPlayerLevel(ctx, episodeID, 1)
+}
+
+// resolvePlaybackViaPlayerLevel 同 PLAYER 通道，device_level
+// 可指定：常规链固定 1；全 ByteVC2 快速路径用 4 同身份重取
+// 翻 bytevc1（见 resolveBvc2FastPath）。身份取 ensureSearchGuest
+// 即当前主身份（或 ctx 隔离副本），不注册新身份。
+func (c *Client) resolvePlaybackViaPlayerLevel(ctx context.Context, episodeID string, level int) (*model.Playback, error) {
 	p, err := c.ensureSearchGuest(ctx)
 	if err != nil {
 		return nil, err
 	}
-	body, err := protocol.PlaybackBody(episodeID)
+	body, err := protocol.PlaybackBodyLevel(episodeID, level)
 	if err != nil {
 		return nil, err
 	}

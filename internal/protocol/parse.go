@@ -1103,6 +1103,7 @@ func ParsePlayback(raw []byte, episodeID string) (*model.Playback, error) {
 		KeySeed    string          `json:"key_seed"`
 		VideoList  json.RawMessage `json:"video_list"`
 		Dynamic    json.RawMessage `json:"dynamic_video"`
+		Fallback   json.RawMessage `json:"fallback_api"`
 	}
 	if err := json.Unmarshal(body, &video); err != nil {
 		return nil, fmt.Errorf("playback model is not JSON: %w", err)
@@ -1164,6 +1165,146 @@ func ParsePlayback(raw []byte, episodeID string) (*model.Playback, error) {
 		return nil, fmt.Errorf("playback model unavailable")
 	}
 	out.AudioURL = audioURL
+	out.Protected = protected == len(out.Streams)
+	out.FallbackAPI = fallbackAPIURL(video.Fallback)
+	return out, nil
+}
+
+// fallbackAPIURL 从模型 fallback_api 字段取地址：实测形状是
+// {"fallback_api":"https://…/video/fplay/…?codec_type=4&…"}
+// （对象套同名字段），也兼容裸字符串与 {"url":…}。
+func fallbackAPIURL(raw json.RawMessage) string {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || string(b) == "null" {
+		return ""
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err == nil {
+			return strings.TrimSpace(s)
+		}
+		return ""
+	}
+	var obj struct {
+		FallbackAPI string `json:"fallback_api"`
+		URL         string `json:"url"`
+	}
+	if err := json.Unmarshal(b, &obj); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(firstNonEmpty(obj.FallbackAPI, obj.URL))
+}
+
+// ParseFallbackPlayback 解析 fallback_api（fplay）响应：流在
+// video_info.data 下（对象带 video_list，或 data 本身是条目
+// 数组/模型 JSON 字符串），与 video_model 的信封不同。codec_type=3
+// 时下发 bytevc1 明文 HEVC（2026-12-23 ffprobe 实证）。形状未
+// 完全钉死，递归找第一个 video_list 数组，找不到再收集带
+// main_url 的条目对象；条目解析与 ParsePlayback 同口径。
+func ParseFallbackPlayback(raw []byte, episodeID string) (*model.Playback, error) {
+	var root any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return nil, err
+	}
+	var (
+		listRaw  json.RawMessage
+		itemsRaw []json.RawMessage
+		videoID  string
+		duration float64
+		expiry   int64
+		keySeed  string
+		fallback string
+	)
+	var walk func(v any)
+	walk = func(v any) {
+		switch t := v.(type) {
+		case map[string]any:
+			if s, ok := t["video_id"].(string); ok && videoID == "" {
+				videoID = strings.TrimSpace(s)
+			}
+			if n, ok := t["video_duration"].(float64); ok && duration == 0 {
+				duration = n
+			}
+			for _, name := range []string{"url_expire", "expire_time"} {
+				if n, ok := t[name].(float64); ok && expiry == 0 && n > 0 {
+					expiry = int64(n)
+				}
+			}
+			if s, ok := t["key_seed"].(string); ok && keySeed == "" {
+				keySeed = s
+			}
+			if fb, ok := t["fallback_api"]; ok && fallback == "" {
+				if b, err := json.Marshal(fb); err == nil {
+					fallback = fallbackAPIURL(b)
+				}
+			}
+			if list, ok := t["video_list"]; ok && listRaw == nil {
+				if b, err := json.Marshal(list); err == nil && len(bytes.TrimSpace(b)) > 2 {
+					listRaw = b
+				}
+			}
+			if _, ok := t["main_url"]; ok {
+				if b, err := json.Marshal(t); err == nil {
+					itemsRaw = append(itemsRaw, b)
+				}
+			}
+			for _, child := range t {
+				walk(child)
+			}
+		case []any:
+			for _, child := range t {
+				walk(child)
+			}
+		case string:
+			// data 可能是模型 JSON 字符串：只展开像对象的。
+			s := strings.TrimSpace(t)
+			if len(s) > 1 && s[0] == '{' {
+				var inner any
+				if err := json.Unmarshal([]byte(s), &inner); err == nil {
+					walk(inner)
+				}
+			}
+		}
+	}
+	walk(root)
+	var items []playbackItem
+	var err error
+	if listRaw != nil {
+		items, err = playbackItems(listRaw)
+		if err != nil {
+			return nil, err
+		}
+	} else if len(itemsRaw) > 0 {
+		items, err = playbackItemsList(itemsRaw)
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := &model.Playback{
+		EpisodeID:       episodeID,
+		VideoID:         videoID,
+		DurationSeconds: int(duration + 0.5),
+		ExpiresAt:       expiry,
+		FallbackAPI:     fallback,
+		Streams:         make([]model.Stream, 0, len(items)),
+	}
+	protected := 0
+	for _, item := range items {
+		stream := item.stream(keySeed)
+		if stream.URL == "" {
+			continue
+		}
+		if stream.Protected {
+			protected++
+		}
+		if out.KeyMaterial == "" {
+			out.KeyMaterial = item.wrappedKey()
+		}
+		out.Streams = append(out.Streams, stream)
+	}
+	if len(out.Streams) == 0 {
+		return nil, fmt.Errorf("fallback playback model unavailable")
+	}
 	out.Protected = protected == len(out.Streams)
 	return out, nil
 }

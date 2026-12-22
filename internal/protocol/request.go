@@ -918,11 +918,21 @@ func AlbumBody(albumID string) ([]byte, error) {
 }
 
 func PlaybackBody(episodeID string) ([]byte, error) {
+	return PlaybackBodyLevel(episodeID, 1)
+}
+
+// PlaybackBodyLevel 同 PlaybackBody，但 device_level 可指定。
+// device_level 是服务端编码梯队的旋钮：常规取址固定 1 防
+// ByteVC2；身份+集落入 bvc2 桶时同身份改 4（电视档）一发
+// 可翻成 bytevc1 五档（2026-12-23 盒主身份 ep44/45 实测
+// 0.31–0.58s，dl=0/2/3 无效）。只作全 bvc2 触发式重取，
+// 不全链改档（广谱影响未验）。
+func PlaybackBodyLevel(episodeID string, level int) ([]byte, error) {
 	return jsonMarshal(map[string]any{
 		"video_id": episodeID,
 		"biz_param": map[string]any{
 			"video_id_type":             0,
-			"device_level":              1,
+			"device_level":              level,
 			"need_all_video_definition": true,
 			"video_platform":            3,
 		},

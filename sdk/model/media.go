@@ -23,6 +23,11 @@ type Playback struct {
 	// AudioURL 是分段（DASH）作品（如长片电影）的独立音轨。
 	// 单文件的表示形式留空。
 	AudioURL string `json:"audio_url,omitempty"`
+	// FallbackAPI 是模型自带的 fallback_api 地址（vid 生态的
+	// fplay 接口，query 带 codec_type）：全 ByteVC2 时改
+	// codec_type=3 重取可得 bytevc1 明文流（2026-12-23 实测）。
+	// 带签名的取流地址，不序列化、不写日志。
+	FallbackAPI string `json:"-"`
 	// KeyMaterial 是服务端包装过的内容密钥（encrypt_info.spade_a）。
 	// 它是不透明的 DRM 材料：从不序列化、不写日志、不复制进流，
 	// 只有解密路径读取它。

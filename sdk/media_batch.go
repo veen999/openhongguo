@@ -341,7 +341,7 @@ func (c *Client) ResolvePlaybackBatchWithOptions(ctx context.Context, ids []stri
 				settleMissing(chunk, err)
 				continue
 			}
-			got, missing, bvc2Only := parseBatchPlaybackDetailed(raw, chunk)
+			got, missing, bvc2Only, bvc2Models := parseBatchPlaybackDetailedModels(raw, chunk)
 			if batchGen == c.identityGeneration() {
 				if len(got) == 0 {
 					c.channels.recordEmpty(channelV5Batch, c.clock())
@@ -356,14 +356,30 @@ func (c *Client) ResolvePlaybackBatchWithOptions(ctx context.Context, ids []stri
 				playbacks[id] = pb
 			}
 			settleMissing(missing, nil)
-			// 批量只下发全 bvc2 的集：投机预取也单独走一遍投机
-			// 单集链换通道重取（PLAYER 同集下发 bytevc1 实测），
+			// 批量只下发全 bvc2 的集：投机预取先走同身份快速
+			// 路径（PLAYER dl=4 → fallback_api codec_type=3，
+			// 无注册成本），仍失败再走投机单集链换通道重取，
 			// 否则预加载永远缓存不到可播流、切集才前台补救；
-			// 非投机已在 settleMissing 里整链重取，不重复。
+			// 非投机已在 settleMissing 里整链重取（含快速路径
+			// 与备用身份），不重复。
 			if opts.Speculative {
 				for _, id := range bvc2Only {
 					if _, done := playbacks[id]; done {
 						continue
+					}
+					if c.signingMode() == SigningModeLocal {
+						captured := ""
+						if m := bvc2Models[id]; m != nil {
+							captured = m.FallbackAPI
+						}
+						if pb, _ := c.resolveBvc2FastPath(ctx, id, captured); pb != nil {
+							if batchGen == c.identityGeneration() {
+								c.storePlaybackModel(id, pb)
+							}
+							playbacks[id] = pb
+							delete(errs, id)
+							continue
+						}
 					}
 					pb, err := c.ResolvePlayback(ctx, id, PlaybackOptions{Speculative: true, RefreshModel: true})
 					if pb != nil {
@@ -428,7 +444,16 @@ func parseBatchPlayback(raw []byte, ids []string) (map[string]*model.Playback, [
 // missing 集是「批量下发了但全 ByteVC2」（bvc2Only）：这类集换
 // 通道重取有机会拿到 bytevc1/hevc，与真空发放分开收口。
 func parseBatchPlaybackDetailed(raw []byte, ids []string) (map[string]*model.Playback, []string, []string) {
+	got, missing, bvc2Only, _ := parseBatchPlaybackDetailedModels(raw, ids)
+	return got, missing, bvc2Only
+}
+
+// parseBatchPlaybackDetailedModels 同 parseBatchPlaybackDetailed，
+// 额外返回全 bvc2 集的原始模型（取其 fallback_api 走快速
+// 路径第二路，模型本身不返回给调用方播放）。
+func parseBatchPlaybackDetailedModels(raw []byte, ids []string) (map[string]*model.Playback, []string, []string, map[string]*model.Playback) {
 	got := make(map[string]*model.Playback, len(ids))
+	bvc2Models := make(map[string]*model.Playback)
 	var missing, bvc2Only []string
 	for _, id := range ids {
 		pb, _ := finishMultiPlayback(raw, id)
@@ -443,10 +468,11 @@ func parseBatchPlaybackDetailed(raw []byte, ids []string) (map[string]*model.Pla
 			missing = append(missing, id)
 			if pb != nil {
 				bvc2Only = append(bvc2Only, id)
+				bvc2Models[id] = pb
 			}
 		}
 	}
-	return got, missing, bvc2Only
+	return got, missing, bvc2Only, bvc2Models
 }
 
 // parseBatchV5Playback 是旧解析入口名，现走 parseBatchPlayback
