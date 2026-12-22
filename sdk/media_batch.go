@@ -104,7 +104,10 @@ func playbackModelErr(pb *model.Playback) error {
 // storePlaybackModel 把一份预取/投机/刷新模型写入缓存。地址已在
 // 过期余量内的模型不存（存了也立刻失效，只会掩盖重取）。
 func (c *Client) storePlaybackModel(episodeID string, pb *model.Playback) {
-	if episodeID == "" || pb == nil || len(pb.Streams) == 0 {
+	if episodeID == "" || pb == nil || !pb.HasPlayableStream() {
+		// 全 bvc2 模型不进缓存：缓存命中会短路整链重取，
+		// 把一集锁死在无可播流（44/45 集清播放缓存重试仍
+		// 失败即此形态）。
 		return
 	}
 	now := c.clock()
@@ -156,7 +159,8 @@ func (c *Client) cachedPlaybackModelUntil(episodeID string) (*model.Playback, ti
 	if !ok {
 		return nil, time.Time{}
 	}
-	if !e.validUntil.After(c.clock()) {
+	if !e.validUntil.After(c.clock()) || !e.pb.HasPlayableStream() {
+		// 存量全 bvc2 模型（修复前写入）同样淘汰，现场整链重取。
 		delete(cache.entries, episodeID)
 		return nil, time.Time{}
 	}
@@ -337,7 +341,7 @@ func (c *Client) ResolvePlaybackBatchWithOptions(ctx context.Context, ids []stri
 				settleMissing(chunk, err)
 				continue
 			}
-			got, missing := parseBatchPlayback(raw, chunk)
+			got, missing, bvc2Only := parseBatchPlaybackDetailed(raw, chunk)
 			if batchGen == c.identityGeneration() {
 				if len(got) == 0 {
 					c.channels.recordEmpty(channelV5Batch, c.clock())
@@ -352,6 +356,24 @@ func (c *Client) ResolvePlaybackBatchWithOptions(ctx context.Context, ids []stri
 				playbacks[id] = pb
 			}
 			settleMissing(missing, nil)
+			// 批量只下发全 bvc2 的集：投机预取也单独走一遍投机
+			// 单集链换通道重取（PLAYER 同集下发 bytevc1 实测），
+			// 否则预加载永远缓存不到可播流、切集才前台补救；
+			// 非投机已在 settleMissing 里整链重取，不重复。
+			if opts.Speculative {
+				for _, id := range bvc2Only {
+					if _, done := playbacks[id]; done {
+						continue
+					}
+					pb, err := c.ResolvePlayback(ctx, id, PlaybackOptions{Speculative: true, RefreshModel: true})
+					if pb != nil {
+						playbacks[id] = pb
+						delete(errs, id)
+					} else if err != nil {
+						errs[id] = err
+					}
+				}
+			}
 		}
 	}
 	return playbacks, errs
@@ -362,7 +384,7 @@ func (c *Client) ResolvePlaybackBatchWithOptions(ctx context.Context, ids []stri
 // 签名、playbackHeaders 含 fresh x-reading-request 与 cpu_abi），
 // 只是 mixed_video_id_map 一桶装多集（普通短剧 key "1"）、
 // biz_param 官方口径（need_all_video_definition=false、
-// detail_page_version=null、device_level 按设备算，不再写死 4）。
+// detail_page_version=null、device_level 固定 1 防 ByteVC2）。
 // 本地与 unidbg 都走它（unidbg 由传输层重签）；此前本地整块
 // 跳过批量、逐集整链，是预加载逐集打身份的来源。
 func (c *Client) resolveBatchMultiRaw(ctx context.Context, p *DeviceProfile, ids []string) ([]byte, error) {
@@ -398,20 +420,33 @@ func (c *Client) resolveBatchV5Raw(ctx context.Context, p *DeviceProfile, ids []
 // 布局（data["1"][<episode>].video_model 等）；缺失或解析失败的
 // 集放进 missing，交由调用方收口。
 func parseBatchPlayback(raw []byte, ids []string) (map[string]*model.Playback, []string) {
+	got, missing, _ := parseBatchPlaybackDetailed(raw, ids)
+	return got, missing
+}
+
+// parseBatchPlaybackDetailed 同 parseBatchPlayback，额外报告哪些
+// missing 集是「批量下发了但全 ByteVC2」（bvc2Only）：这类集换
+// 通道重取有机会拿到 bytevc1/hevc，与真空发放分开收口。
+func parseBatchPlaybackDetailed(raw []byte, ids []string) (map[string]*model.Playback, []string, []string) {
 	got := make(map[string]*model.Playback, len(ids))
-	var missing []string
+	var missing, bvc2Only []string
 	for _, id := range ids {
 		pb, _ := finishMultiPlayback(raw, id)
 		if pb == nil {
 			pb, _ = finishMobileV5Playback(raw, id)
 		}
-		if pb != nil {
+		if pb != nil && pb.HasPlayableStream() {
 			got[id] = pb
 		} else {
+			// 全 bvc2 等于批量没拿到：进 missing 走 settleMissing
+			// （前台单集整链重取），不存缓存、不直接返回无可播模型。
 			missing = append(missing, id)
+			if pb != nil {
+				bvc2Only = append(bvc2Only, id)
+			}
 		}
 	}
-	return got, missing
+	return got, missing, bvc2Only
 }
 
 // parseBatchV5Playback 是旧解析入口名，现走 parseBatchPlayback

@@ -138,11 +138,12 @@ func PlaybackV041003Body(episodeID string) ([]byte, error) {
 
 // PlaybackV5Body 返回明文 JSON；调用方把同一份字节同时用于签名和发送。
 //
-// device_level 与旧版播放协议一致用 4；此档下发的全是 bytevc1，ffmpeg/mpv 可解。
+// device_level 固定 1 防 ByteVC2：高档值会让服务端把低清晰度
+// 换成 bvc2，系统/ExoPlayer 无解码器（黑屏有声）。
 func PlaybackV5Body(episodeID string) ([]byte, error) {
 	return jsonMarshal(map[string]any{
 		"biz_param": map[string]any{
-			"detail_page_version": 0, "device_level": 4, "disable_digg_stat": false,
+			"detail_page_version": 0, "device_level": 1, "disable_digg_stat": false,
 			"disable_video_relate_book": false, "need_all_video_definition": true,
 			"need_mp4_align": false, "use_os_player": false, "use_server_dns": false, "video_platform": 1024,
 		},
@@ -207,6 +208,7 @@ func PlaybackVideoModelBodyFor(episodeID string, contentType int) ([]byte, error
 	}
 	return jsonMarshal(map[string]any{
 		"biz_param": map[string]any{
+			"device_level":              1,
 			"need_all_video_definition": true,
 			"use_os_player":             false,
 			"video_platform":            1024,
@@ -293,11 +295,9 @@ func PlaybackDocV5Pairs(id SearchIdentity) [][2]string {
 // "1004"（MotionComic 漫剧），官方反编译确认普通短剧
 // （ShortSeriesPlay）用 "1"。空值回落 doc 原样 "1004"；
 // 调用方第二发传 "1" 覆盖普通短剧（见 sdk docV5 通道）。
-func PlaybackDocV5Body(episodeID, mixedKey string, deviceLevel ...int) ([]byte, error) {
-	level := 3
-	if len(deviceLevel) > 0 && deviceLevel[0] > 0 {
-		level = deviceLevel[0]
-	}
+func PlaybackDocV5Body(episodeID, mixedKey string, _ ...int) ([]byte, error) {
+	// 参数保留兼容调用方，值一律忽略：见上，固定 1 防 ByteVC2。
+	level := 1
 	if mixedKey == "" {
 		mixedKey = "1004"
 	}

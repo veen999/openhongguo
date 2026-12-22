@@ -260,6 +260,9 @@ func probeErrorKind(ctx context.Context, modeID int32, err error) string {
 func maxDefinitionLabel(pb *model.Playback) string {
 	best := 0
 	for _, s := range pb.Streams {
+		if s.IsByteVC2() {
+			continue
+		}
 		if v := streamDefinitionValue(s); v > best {
 			best = v
 		}

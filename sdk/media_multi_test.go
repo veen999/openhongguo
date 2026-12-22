@@ -39,7 +39,7 @@ func TestParseMultiPlaybackMissingEpisode(t *testing.T) {
 
 func TestMultiPlaybackBodyShape(t *testing.T) {
 	c := &Client{}
-	body, err := c.mixedPlaybackBody([]string{"7699003626647194649"}, "", 1)
+	body, err := c.mixedPlaybackBody([]string{"7699003626647194649"}, "", 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,8 +145,8 @@ func TestOfficialMixedBodyAndPlaybackHeaders(t *testing.T) {
 	if v, ok := decoded.BizParam["detail_page_version"]; !ok || v != nil {
 		t.Fatalf("detail_page_version = %v present=%v, want null", v, ok)
 	}
-	if decoded.BizParam["device_level"] != float64(4) {
-		t.Fatalf("device_level must be preserved, got %v", decoded.BizParam["device_level"])
+	if decoded.BizParam["device_level"] != float64(1) {
+		t.Fatalf("device_level must be forced to 1 against ByteVC2, got %v", decoded.BizParam["device_level"])
 	}
 
 	c := &Client{}

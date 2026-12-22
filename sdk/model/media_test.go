@@ -36,3 +36,24 @@ func TestSelectReportsAvailableDefinitions(t *testing.T) {
 		t.Fatalf("err = %s", got)
 	}
 }
+
+func TestSelectExcludesByteVC2(t *testing.T) {
+	p := &Playback{Streams: []Stream{
+		{Definition: "720p", Codec: "bytevc2", Height: 720, Bitrate: 9000, URL: "https://media.invalid/bvc2.mp4"},
+		{Definition: "720p", Codec: "bytevc1", Height: 720, Bitrate: 1000, URL: "https://media.invalid/hevc.mp4"},
+		{Definition: "1080p", Codec: "bvc2", Height: 1080, Bitrate: 9000, URL: "https://media.invalid/bvc2-1080.mp4"},
+	}}
+	for _, q := range []string{"", "best", "720p", "bytevc1"} {
+		got, err := p.Select(q)
+		if err != nil || got.URL != "https://media.invalid/hevc.mp4" {
+			t.Fatalf("Select(%q) = %+v err=%v, want bytevc1 stream", q, got, err)
+		}
+	}
+	if _, err := p.Select("1080p"); err == nil {
+		t.Fatal("bvc2-only definition was selected")
+	}
+	only := &Playback{Streams: []Stream{{Definition: "720p", Codec: "ByteVC-2", URL: "https://media.invalid/x.mp4"}}}
+	if _, err := only.Select(""); err == nil {
+		t.Fatal("bvc2-only model was selected")
+	}
+}

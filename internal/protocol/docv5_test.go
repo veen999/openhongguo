@@ -91,7 +91,7 @@ func TestPlaybackDocV5BodyGzipFields(t *testing.T) {
 			t.Fatalf("key %q body = %s", key, plain)
 		}
 		biz := body.BizParam
-		if biz["device_level"] != float64(3) || biz["disable_digg_stat"] != false ||
+		if biz["device_level"] != float64(1) || biz["disable_digg_stat"] != false ||
 			biz["detail_page_version"] != float64(0) || biz["disable_video_relate_book"] != false ||
 			biz["need_all_video_definition"] != true || biz["need_mp4_align"] != false ||
 			biz["use_os_player"] != false || biz["use_server_dns"] != false ||

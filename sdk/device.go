@@ -120,6 +120,16 @@ type IdentityState struct {
 	// 47–62 低档 8 台、159 中档 1 台、180 顶档 3 台）。
 	DanmakuRegistrationAttempts []int64 `json:"danmaku_registration_attempts,omitempty"`
 
+	// PlaybackAltProfile 是播放备用匿名身份（2026-12-23 探针
+	// 实证：服务端编码梯队按身份+集确定性分桶——盒主身份对
+	// 《吾儿勤勉》45 集 PLAYER 五档全 bytevc2、复测恒定，5 台
+	// 新身份同集全 bytevc1；device_level=1 不保证 bytevc1）。
+	// 主身份整链只下发 ByteVC2（ErrNoPlayableStream）时用备用
+	// 身份取址救援，主身份不轮换、不重置；备用身份长期复用，
+	// 它对某集也全 bvc2 时才换一台。注册走独立小时账本。
+	PlaybackAltProfile              *DeviceProfile `json:"playback_alt_profile,omitempty"`
+	PlaybackAltRegistrationAttempts []int64        `json:"playback_alt_registration_attempts,omitempty"`
+
 	IdentityFailureStreak   int    `json:"identity_failure_streak,omitempty"`
 	LastIdentityFailureAt   int64  `json:"last_identity_failure_at,omitempty"`
 	LastIdentityFailureKind string `json:"last_identity_failure_kind,omitempty"`

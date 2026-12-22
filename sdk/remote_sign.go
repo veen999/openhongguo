@@ -572,6 +572,7 @@ func (c *Client) resolvePlaybackViaFrida(ctx context.Context, episodeID string) 
 	}
 	single := [][2]string{
 		{"video_id", episodeID},
+		{"device_level", "1"},
 		{"source", "0"},
 		{"need_all_video_definition", "true"},
 	}
@@ -590,8 +591,11 @@ func (c *Client) resolvePlaybackViaFrida(ctx context.Context, episodeID string) 
 			continue
 		}
 		playback, perr := parseTabPlayback(raw, episodeID)
-		if playback != nil {
+		if playback != nil && playback.HasPlayableStream() {
 			return playback, perr
+		}
+		if playback != nil {
+			perr = ErrNoPlayableStream
 		}
 		lastErr = perr
 	}
@@ -619,8 +623,11 @@ func (c *Client) resolvePlaybackViaFrida(ctx context.Context, episodeID string) 
 			continue
 		}
 		playback, perr := finishMultiPlayback(raw, episodeID)
-		if playback != nil {
+		if playback != nil && playback.HasPlayableStream() {
 			return playback, perr
+		}
+		if playback != nil {
+			perr = ErrNoPlayableStream
 		}
 		lastErr = perr
 	}
@@ -641,8 +648,11 @@ func (c *Client) resolvePlaybackViaFrida(ctx context.Context, episodeID string) 
 				continue
 			}
 			playback, perr := parseTabPlayback(raw, episodeID)
-			if playback != nil {
+			if playback != nil && playback.HasPlayableStream() {
 				return playback, perr
+			}
+			if playback != nil {
+				perr = ErrNoPlayableStream
 			}
 			lastErr = perr
 		}

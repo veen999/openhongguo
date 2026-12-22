@@ -26,6 +26,11 @@ var (
 	ErrNotProtected = errors.New("openhongguo: playback is not encrypted")
 	// ErrAnonymousLimited 表示服务端给匿名设备返回了空结果。
 	ErrAnonymousLimited = errors.New("openhongguo: anonymous response was empty")
+	// ErrNoPlayableStream 表示服务端下发了模型但全部流都是
+	// ByteVC2（系统/ExoPlayer 无解码器）。这不是空发放、不是
+	// 身份问题：不标通道 down、不触发身份轮换，取址链继续换
+	// 通道重取；整链都只下发 bvc2 时以它收口。
+	ErrNoPlayableStream = errors.New("openhongguo: only ByteVC2 streams offered")
 	// ErrRateLimited 表示请求太频繁，被服务端限流。
 	ErrRateLimited = errors.New("openhongguo: rate limited")
 	// ErrTransport 表示网络请求失败。

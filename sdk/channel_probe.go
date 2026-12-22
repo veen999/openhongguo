@@ -80,6 +80,10 @@ func (c *Client) probeOneChannelPlayback(ctx context.Context, p *DeviceProfile, 
 	default:
 		return nil, nil
 	}
+	if pb != nil && !pb.HasPlayableStream() {
+		// 全 bvc2 不算通道发放可播流（同 attemptPlaybackChannel）。
+		return nil, ErrNoPlayableStream
+	}
 	c.noteChannelOutcome(ctx, name, pb, err)
 	return pb, err
 }

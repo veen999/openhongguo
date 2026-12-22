@@ -201,6 +201,11 @@ func (c *Client) resolveLocalWithRotation(ctx context.Context, attempt chainAtte
 			// 错误直接返回（新身份明确失败，换身份救不了）。
 			c.clearAllEmptyStreak()
 			consecutiveAllEmpty = 0
+			// 全 ByteVC2 是身份+集编码分桶，同身份重试编码桶
+			// 不变，不白跑一轮整链，直接交上层备用身份救援。
+			if errors.Is(err, ErrNoPlayableStream) {
+				return nil, err, rotated
+			}
 			if explicitRetried || rotated || errors.Is(err, ErrDeviceRejected) || ctx.Err() != nil {
 				if rotated {
 					c.noteRotationOutcome(false)

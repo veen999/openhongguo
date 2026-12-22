@@ -527,6 +527,7 @@ var ErrorCodes = []ErrorCode{
 	{sdk.ErrManualResetRecommended, "MANUAL_RESET_RECOMMENDED"},
 	{sdk.ErrRegistrationBackoff, "REGISTRATION_BACKOFF"},
 	{sdk.ErrAnonymousLimited, "ANONYMOUS_LIMITED"},
+	{sdk.ErrNoPlayableStream, "NO_PLAYABLE_STREAM"},
 	{sdk.ErrRateLimited, "RATE_LIMITED"},
 	{sdk.ErrTransport, "TRANSPORT"},
 	{sdk.ErrSignatureRejected, "SIGNATURE_REJECTED"},

@@ -325,6 +325,7 @@ func isEmptyIssuanceError(err error) bool {
 		errors.Is(err, ErrRateLimited) || errors.Is(err, ErrAuthenticationRequired) ||
 		errors.Is(err, ErrSignatureRejected) || errors.Is(err, ErrContentUnavailable) ||
 		errors.Is(err, ErrParamInvalid) || errors.Is(err, ErrChallengeRequired) ||
+		errors.Is(err, ErrNoPlayableStream) ||
 		errors.Is(err, ErrSignerUnavailable) || errors.Is(err, ErrEndOfList) {
 		return false
 	}

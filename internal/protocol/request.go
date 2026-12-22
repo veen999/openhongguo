@@ -221,6 +221,7 @@ func SignedVideoTabPairs(id SearchIdentity, videoID string) [][2]string {
 	pairs := DeviceQueryPairs(id)
 	pairs = append(pairs,
 		[2]string{"video_id", videoID},
+		[2]string{"device_level", "1"},
 		[2]string{"need_all_video_definition", "true"},
 	)
 	return pairs
@@ -921,6 +922,7 @@ func PlaybackBody(episodeID string) ([]byte, error) {
 		"video_id": episodeID,
 		"biz_param": map[string]any{
 			"video_id_type":             0,
+			"device_level":              1,
 			"need_all_video_definition": true,
 			"video_platform":            3,
 		},
@@ -931,11 +933,8 @@ func PlaybackBody(episodeID string) ([]byte, error) {
 // multi channel: one episode under content type 1004, with the full
 // biz_param block the shipped client sends (device_level 1,
 // video_platform 1024).
-func MultiPlaybackBody(episodeID string, deviceLevel ...int) ([]byte, error) {
-	level := 3
-	if len(deviceLevel) > 0 && deviceLevel[0] > 0 {
-		level = deviceLevel[0]
-	}
+func MultiPlaybackBody(episodeID string, _ ...int) ([]byte, error) {
+	level := 1 // 固定低档防 ByteVC2，参数仅兼容旧调用方
 	return jsonMarshal(map[string]any{
 		"biz_param": map[string]any{
 			"detail_page_version":       0,
@@ -955,11 +954,8 @@ func MultiPlaybackBody(episodeID string, deviceLevel ...int) ([]byte, error) {
 
 // MultiPlaybackBodyV2 is the MGetVideoModelV2Request body: the V1 multi
 // body plus the dr_scene the RPC path also carries.
-func MultiPlaybackBodyV2(episodeID, scene string, deviceLevel ...int) ([]byte, error) {
-	level := 3
-	if len(deviceLevel) > 0 && deviceLevel[0] > 0 {
-		level = deviceLevel[0]
-	}
+func MultiPlaybackBodyV2(episodeID, scene string, _ ...int) ([]byte, error) {
+	level := 1 // 固定低档防 ByteVC2，参数仅兼容旧调用方
 	return jsonMarshal(map[string]any{
 		"biz_param": map[string]any{
 			"detail_page_version":       0,

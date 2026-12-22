@@ -1221,6 +1221,8 @@ type playbackItem struct {
 	Quality     string          `json:"quality"`
 	QualityDesc string          `json:"quality_desc"`
 	Codec       string          `json:"codec_type"`
+	CodecAlt    string          `json:"codec"`
+	VCodec      string          `json:"vcodec"`
 	Width       int             `json:"vwidth"`
 	Height      int             `json:"vheight"`
 	Bitrate     int64           `json:"bitrate"`
@@ -1231,6 +1233,8 @@ type playbackItem struct {
 		Quality     string `json:"quality"`
 		QualityDesc string `json:"quality_desc"`
 		Codec       string `json:"codec_type"`
+		CodecAlt    string `json:"codec"`
+		VCodec      string `json:"vcodec"`
 		Width       int    `json:"vwidth"`
 		Height      int    `json:"vheight"`
 		Bitrate     int64  `json:"bitrate"`
@@ -1243,7 +1247,7 @@ func (it playbackItem) stream(seed string) model.Stream {
 	s := model.Stream{
 		Definition: firstNonEmpty(it.Meta.Definition, it.Definition),
 		Quality:    firstNonEmpty(it.Meta.Quality, it.Quality),
-		Codec:      firstNonEmpty(it.Meta.Codec, it.Codec),
+		Codec:      strings.TrimSpace(firstNonEmpty(it.Meta.Codec, it.Meta.CodecAlt, it.Meta.VCodec, it.Codec, it.CodecAlt, it.VCodec)),
 		Width:      firstInt(it.Meta.Width, it.Width),
 		Height:     firstInt(it.Meta.Height, it.Height),
 		Bitrate:    firstInt64(it.Meta.Bitrate, it.Bitrate),

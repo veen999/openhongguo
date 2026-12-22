@@ -108,6 +108,9 @@ func (c *Client) resetDeviceGen(ctx context.Context, manual bool, expectedGen *u
 			// 搜索冷却一并保留，不因换主身份重烧注册搜索。
 			DanmakuProfile:  cloneDeviceProfile(old.State.DanmakuProfile),
 			DanmakuSearchAt: old.State.DanmakuSearchAt,
+			// 播放备用身份同理独立保留（编码桶按它自身判定）。
+			PlaybackAltProfile:              cloneDeviceProfile(old.State.PlaybackAltProfile),
+			PlaybackAltRegistrationAttempts: append([]int64(nil), old.State.PlaybackAltRegistrationAttempts...),
 		}
 		preservedOAID = old.OAID
 		preservedKlink = old.KlinkEgdi

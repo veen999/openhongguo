@@ -67,6 +67,32 @@ type Stream struct {
 	Encryption string `json:"encryption,omitempty"`
 }
 
+// IsByteVC2 判断服务端 codec_type 是否为 ByteVC2。官方播放器有
+// 私有解码器，Android 系统/ExoPlayer 没有：选中 bvc2 会有声音、
+// 弹幕和进度，画面恒黑，落盘文件在系统播放器里同样黑屏。
+// codec_type 实测有 bytevc2，样本条目是 bvc2，两种拼写都认。
+func (s Stream) IsByteVC2() bool {
+	codec := strings.NewReplacer("-", "", "_", "", " ", "", ".", "").Replace(strings.ToLower(strings.TrimSpace(s.Codec)))
+	return codec == "bytevc2" || codec == "bvc2"
+}
+
+// HasPlayableStream 报告模型里是否存在系统/ExoPlayer 能解码的流
+// （有 URL 且非 ByteVC2）。全 bvc2 模型对本客户端等于没取到流：
+// 取址链必须继续换通道/参数重取（2026-12-23 吾儿勤勉 44/45 集
+// multi 家族全 bvc2、PLAYER 通道同集下发 bytevc1 五档实测），
+// 不能在第一个非空模型处停。
+func (p *Playback) HasPlayableStream() bool {
+	if p == nil {
+		return false
+	}
+	for _, s := range p.Streams {
+		if strings.TrimSpace(s.URL) != "" && !s.IsByteVC2() {
+			return true
+		}
+	}
+	return false
+}
+
 // Select 选出一个可播放的表示形式。quality 为空时，先选最高分辨率，
 // 再选最高码率。"worst" 选最低的。其他值匹配分辨率标签（"720p"）、
 // 画质标签（"normal"）或编码。没有 URL 的流永远不会被选中。
@@ -76,12 +102,12 @@ func (p *Playback) Select(quality string) (Stream, error) {
 	}
 	usable := make([]Stream, 0, len(p.Streams))
 	for _, s := range p.Streams {
-		if strings.TrimSpace(s.URL) != "" {
+		if strings.TrimSpace(s.URL) != "" && !s.IsByteVC2() {
 			usable = append(usable, s)
 		}
 	}
 	if len(usable) == 0 {
-		return Stream{}, fmt.Errorf("playback model has no stream URL")
+		return Stream{}, fmt.Errorf("playback model has no supported stream URL")
 	}
 	sort.SliceStable(usable, func(i, j int) bool {
 		hi, hj := heightRank(usable[i]), heightRank(usable[j])

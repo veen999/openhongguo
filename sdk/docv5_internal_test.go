@@ -132,7 +132,7 @@ func TestDocV5TwoAttemptsMixedKeysAndShape(t *testing.T) {
 		if err := json.Unmarshal(plain, &body); err != nil {
 			t.Fatalf("body %s: %v", plain, err)
 		}
-		if body.DrScene != "player" || body.BizParam["device_level"] != float64(3) ||
+		if body.DrScene != "player" || body.BizParam["device_level"] != float64(1) ||
 			body.BizParam["disable_digg_stat"] != false ||
 			len(body.Mixed) != 1 || body.Mixed[wantKeys[i]][0] != "7100000000000201" {
 			t.Fatalf("attempt %d body = %s, want mixed key %s", i, plain, wantKeys[i])

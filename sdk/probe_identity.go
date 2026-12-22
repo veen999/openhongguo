@@ -49,6 +49,17 @@ func cloneDeviceProfile(p *DeviceProfile) *DeviceProfile {
 			}
 			st.DanmakuProfile = dp
 		}
+		if p.State.PlaybackAltProfile != nil {
+			ap := cloneDeviceProfile(p.State.PlaybackAltProfile)
+			if ap.State != nil {
+				ap.State.DanmakuProfile = nil
+				ap.State.PlaybackAltProfile = nil
+			}
+			st.PlaybackAltProfile = ap
+		}
+		if p.State.PlaybackAltRegistrationAttempts != nil {
+			st.PlaybackAltRegistrationAttempts = append([]int64(nil), p.State.PlaybackAltRegistrationAttempts...)
+		}
 		out.State = &st
 	}
 	return &out

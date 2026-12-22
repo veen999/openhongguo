@@ -64,6 +64,21 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, opts Pla
 	}
 	ctx = c.withIdentityGeneration(ctx)
 	playback, err := c.resolvePlaybackOnce(ctx, episodeID, opts)
+	// 全 ByteVC2 是身份+集编码分桶：同身份重试/unidbg 重签都
+	// 改变不了编码桶，前台取址改用播放备用身份救援（主身份
+	// 不动，见 playback_alt.go）。投机取址不注册救援；用户选
+	// frida 时服务身份已是异身份，不再叠加本地备用身份。
+	if playback == nil && errors.Is(err, ErrNoPlayableStream) &&
+		!opts.Speculative && c.signingMode() == SigningModeLocal {
+		if altPB, altErr := c.resolveViaPlaybackAlt(ctx, episodeID, opts); altPB != nil {
+			playback, err = altPB, altErr
+		}
+	}
+	if playback != nil && !playback.HasPlayableStream() {
+		// 兜底守卫：任何路径漏回的全 bvc2 模型都不当成功返回、
+		// 不写模型缓存、不记身份成功。
+		playback, err = nil, ErrNoPlayableStream
+	}
 	if playback != nil {
 		if opts.Speculative || opts.RefreshModel {
 			// 代际已变（途中换身份）时不写模型缓存：分不清模型
@@ -217,6 +232,12 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 	if ctx.Err() != nil {
 		return nil, localErr
 	}
+	// 本地确认全 ByteVC2：unidbg 是同身份重签，编码桶不变，
+	// 不白跑远程整链（沙盒/弱网下还可能长尾超时把救援拖死），
+	// 直接交 ResolvePlayback 的备用身份救援。
+	if errors.Is(localErr, ErrNoPlayableStream) {
+		return nil, localErr
+	}
 	// 远程兜底只对本请求强制重签（ctx force，见
 	// resolvePlaybackChainOutcome 按 mode 归一化）：绝不 swap
 	// 全局 effSignMode——并发的本地取址会被连带重签，恢复时的
@@ -238,6 +259,12 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 		return playback, err
 	}
 	c.confirmLocalOrFlipAsync()
+	// 编码分桶信号优先：本地或 unidbg 任一侧确认全 ByteVC2，
+	// 收口就报 ErrNoPlayableStream 供备用身份救援，不被另一侧
+	// 的空发放覆盖。
+	if errors.Is(localErr, ErrNoPlayableStream) || errors.Is(err, ErrNoPlayableStream) {
+		return nil, ErrNoPlayableStream
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -276,10 +303,12 @@ func (c *Client) resolvePlaybackChainOutcome(ctx context.Context, episodeID stri
 	// （见 resign_transport.go），链本身与本地完全一致。
 	var remoteErr error
 	if mode == SigningModeFrida {
-		if playback, err := c.resolvePlaybackViaRemoteMode(ctx, episodeID, mode); playback != nil {
+		if playback, err := c.resolvePlaybackViaRemoteMode(ctx, episodeID, mode); playback != nil && playback.HasPlayableStream() {
 			return playback, err, false
 		} else if err != nil {
 			remoteErr = err
+		} else if playback != nil {
+			remoteErr = ErrNoPlayableStream
 		}
 	}
 	// 本轮计划按通道健康定（见 channel_health.go）：首选通道在它
@@ -386,13 +415,34 @@ func (c *Client) resolvePlaybackChainOutcome(ctx context.Context, episodeID stri
 	// 不算空发放、不触发重扫。
 	attemptCount := 0
 	allEmpty := true
+	// sawNoPlayable 记录本轮是否有通道下发了全 ByteVC2 模型：
+	// 它是身份+集编码分桶的确定信号，收口错误必须优先于后续
+	// 通道的空发放——旧逻辑 lastErr 被后跑通道覆盖，bvc2 信号
+	// 丢失，上层只看到空发放、备用身份救援永不触发（盒上
+	// 44/45 集整链失败却只报操作失败，2026-12-23）。
+	sawNoPlayable := false
 	attempt := func(a chainAttempt) (*model.Playback, error) {
 		attempted[a.name] = true
 		playback, err := c.attemptPlaybackChannel(ctx, a.name, a.fn)
+		if c.logger != nil {
+			result := "empty"
+			switch {
+			case playback != nil:
+				result = "playable"
+			case errors.Is(err, ErrNoPlayableStream):
+				result = "bytevc2-only"
+			case err != nil && !isEmptyIssuanceError(err):
+				result = "error"
+			}
+			c.logger.Printf("playback chain channel=%s result=%s", a.name, result)
+		}
 		if playback == nil {
 			attemptCount++
 			if !isEmptyIssuanceError(err) {
 				allEmpty = false
+			}
+			if errors.Is(err, ErrNoPlayableStream) {
+				sawNoPlayable = true
 			}
 			if err != nil {
 				lastErr = err
@@ -430,6 +480,9 @@ func (c *Client) resolvePlaybackChainOutcome(ctx context.Context, episodeID stri
 		}
 	}
 	pureEmpty := allEmpty && attemptCount > 0 && remoteErr == nil
+	if sawNoPlayable {
+		return nil, ErrNoPlayableStream, false
+	}
 	if remoteErr != nil {
 		return nil, remoteErr, false
 	}
@@ -510,6 +563,15 @@ func resolveChainOrder(registration, preferred, preferredConfig, configPath stri
 // attemptPlaybackChannel 执行一次通道尝试并把结果记进通道健康跟踪。
 func (c *Client) attemptPlaybackChannel(ctx context.Context, name string, attempt func() (*model.Playback, error)) (*model.Playback, error) {
 	playback, err := attempt()
+	if playback != nil && !playback.HasPlayableStream() {
+		// 全 ByteVC2 模型等于没取到可播流：不记成功（不当首选）、
+		// 不记空发放（通道对别的集正常，不标 down），整链继续
+		// 换通道重取——同集换通道可能下发 bytevc1/hevc（PLAYER
+		// 通道 2026-12-23 实测 44/45 集五档 bytevc1）。整链都
+		// 只下发 bvc2 时以 ErrNoPlayableStream 收口，不触发
+		// 身份轮换（换身份救不了编码）。
+		return nil, ErrNoPlayableStream
+	}
 	c.noteChannelOutcome(ctx, name, playback, err)
 	return playback, err
 }
@@ -908,7 +970,11 @@ func (c *Client) mixedKeyFor(episodeID string) string {
 // mixed_video_id_map；biz_param 按官方口径
 // need_all_video_definition=false、detail_page_version=null
 // （此前 true/0 与官方不符）。scene 非空时带 dr_scene（V2）。
-func (c *Client) mixedPlaybackBody(ids []string, scene string, deviceLevel int) ([]byte, error) {
+func (c *Client) mixedPlaybackBody(ids []string, scene string, _ int) ([]byte, error) {
+	// device_level 固定 1，不按画像档位传 3：服务端对高档画像会把
+	// 1080p 以下换成 ByteVC2，系统/ExoPlayer 无解码器，选中即黑屏
+	// （有声无画，落盘亦然）。1 下发 bytevc1/hevc；其余通道同口径。
+	const deviceLevel = 1
 	mixed := map[string][]string{}
 	for _, id := range ids {
 		key := c.mixedKeyFor(id)
@@ -953,6 +1019,8 @@ func officialMixedBody(raw []byte) ([]byte, error) {
 	}
 	biz["need_all_video_definition"] = false
 	biz["detail_page_version"] = nil
+	// 同 mixedPlaybackBody：强制低档，避免服务端下发 ByteVC2。
+	biz["device_level"] = 1
 	return json.Marshal(body)
 }
 
