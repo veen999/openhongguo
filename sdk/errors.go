@@ -37,9 +37,11 @@ var (
 	ErrTransport = errors.New("openhongguo: transport failure")
 	// ErrSignatureRejected 表示服务端拒绝了请求的签名。
 	ErrSignatureRejected = errors.New("openhongguo: signature rejected")
-	// ErrContentLocked 表示章节正文对当前身份未解锁：内容键未注册成功，
-	// 或该章节属于付费/VIP 内容，匿名身份读不到。调用方应降级为「需付费」提示，
-	// 不要当作通道故障重试。
+	// ErrContentLocked 表示章节正文在自愈后仍不可读：SDK 已单飞
+	// force 重注册内容键并重试同章一次，仍返回 Invalid 或仍解密
+	// 失败。Invalid 是内容键绑定失效，不是付费墙证据（匿名正文
+	// 全通已实测）；调用方应提示「本章暂时无法加载」并给重试入口，
+	// 不得断言付费/VIP，也不要据此轮换身份或提示重置。
 	ErrContentLocked = errors.New("openhongguo: chapter content is locked")
 	// ErrContentUnavailable 表示内容已下架、不存在，或当前调用方无权访问。
 	// 服务端的错误码有 101001、101104、101109、101115 等。

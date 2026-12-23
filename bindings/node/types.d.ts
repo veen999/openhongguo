@@ -23,6 +23,107 @@ export interface Album {
 }
 
 /**
+ * BookDetail 是一本小说的详情本体（bookapi/detail/v1/，2026-12-23
+ * 匿名实测 code=0；目录 all_items 的 book_info 同形）。
+ * TotalPrice / IsPubPay 只是展示元数据：匿名正文全通实测已证它们
+ * 不拦截阅读，不得用作门控或付费墙文案依据。
+ */
+export interface BookDetail {
+  id: string;
+  title: string;
+  author?: string;
+  author_id?: string;
+  author_avatar?: string;
+  abstract?: string;
+  sub_abstract?: string;
+  cover?: string;
+  detail_cover?: string;
+  category?: string;
+  complete_category?: string;
+  tags?: string[];
+  genre: number;
+  genre_type: number;
+  gender: number;
+  /**
+   * CreationStatus / UpdateStatus / Status 原样透传上游状态码
+   * （creation_status / update_status / status），语义随书型而变，
+   * 调用方不要写死枚举文案之外的逻辑。
+   */
+  creation_status: number;
+  update_status: number;
+  status: number;
+  serial_count: number;
+  chapter_number: number;
+  word_number: number;
+  read_count: number;
+  read_count_all: number;
+  /**
+   * ReadCountText / SubInfo 是上游原文案（如「1680人在读」）。
+   */
+  read_count_text?: string;
+  sub_info?: string;
+  score: number;
+  score_text?: string;
+  /**
+   * FirstChapterItemID / LastChapterItemID 是首末章 item_id，
+   * 标题原样（禁止用序号合成「第N章」）。
+   */
+  first_chapter_item_id?: string;
+  first_chapter_title?: string;
+  last_chapter_item_id?: string;
+  last_chapter_title?: string;
+  /**
+   * LastChapterUpdateTime 是 last_chapter_update_time（Unix 秒）。
+   */
+  last_chapter_update_time: number;
+  /**
+   * RelatedAudioBookID 是 related_audio_book_id（"0"/空 = 无独立
+   * 有声书；真人主播挂在该 id 下，见 ToneInfo）。
+   */
+  related_audio_book_id?: string;
+  tts_status: number;
+  /**
+   * Tones 是 tones 字段拆出的 TTS 音色 id（详情面口径，
+   * 完整音色表走 ToneInfo）。
+   */
+  tones?: number[];
+  total_price: number;
+  is_pub_pay: boolean;
+  publisher?: string;
+  isbn?: string;
+  roles?: string[];
+}
+
+/**
+ * BookDirectory 是 directory/all_items/v1/ 的结果：整本目录一次下发。
+ * 带 md5 回传（BookDirectoryOptions）时，命中的段服务端不再下发：
+ * ItemListHit 为真时 Chapters 为空、CatalogHit 为真时 Volumes 为空，
+ * 调用方应保留本地快照；BookInfo 段实测不命中（计数易变），
+ * Book 恒有值。三个 MD5 是本次 field_cache_status 给出的新值，
+ * 落盘后下次回传。
+ */
+export interface BookDirectory {
+  book?: BookDetail;
+  chapters?: Chapter[];
+  volumes?: BookVolume[];
+  book_info_md5?: string;
+  catalog_md5?: string;
+  item_list_md5?: string;
+  book_info_hit: boolean;
+  catalog_hit: boolean;
+  item_list_hit: boolean;
+}
+
+/**
+ * BookVolume 是目录分卷（catalog_data 一条，出版书有、网文为 null）。
+ */
+export interface BookVolume {
+  catalog_id?: string;
+  title?: string;
+  item_ids?: string[];
+}
+
+/**
  * CategoryPage 是一个分类落地页及其筛选项。
  */
 export interface CategoryPage {
@@ -45,14 +146,85 @@ export interface CategoryPage {
 }
 
 /**
+ * Chapter 是目录里的一章（directory/all_items 的 item_data_list 一条）。
+ * Title 原样展示，禁止用列表序号合成「第N章」（书内编号与位置
+ * 经常不一致，2026-12-20 探针实证）。
+ */
+export interface Chapter {
+  item_id: string;
+  title: string;
+  volume_name?: string;
+  word_number: number;
+  /**
+   * ContentMD5 / Version 是正文缓存失效键：任一变化才需重拉正文。
+   * Version 同时是段评 idea/list 的 item_version 必填参数
+   * （不带回 101003，2026-12-23 实测）。
+   */
+  content_md5?: string;
+  version?: string;
+  /**
+   * FirstPassTime 是 first_pass_time（Unix 秒）。
+   */
+  first_pass_time: number;
+  chapter_type: number;
+  /**
+   * NeedUnlock 只是信息角标：need_unlock 章匿名正文可读已实证，
+   * 不得据此禁用点击或显示付费墙。
+   */
+  need_unlock: boolean;
+  is_review: boolean;
+}
+
+/**
  * ChapterContent 是一章小说的正文，已经解密并解压。
  * HTML 是服务端给的章节 HTML（<article> 包裹，段落是 <blk> 元素），
  * Paragraphs 是从中按顺序抽出的纯文本段落，供不想解析 HTML 的调用方直接排版。
  */
 export interface ChapterContent {
+  book_id?: string;
+  item_id?: string;
   title: string;
   html: string;
   paragraphs?: string[];
+  /**
+   * CryptStatus 是 reader/full 的 crypt_status：0 正常加密下发，
+   * 2 表示内容键未注册/绑定失效（正文为 "Invalid"，SDK 已自愈
+   * 重注册重试后才返回成功；成功结果里通常为 0）。
+   */
+  crypt_status: number;
+  /**
+   * CompressStatus 是 compress_status（压缩形态标记，原样透传）。
+   */
+  compress_status: number;
+  /**
+   * FreeParaCount / ParaCount 是 free_para_nums / paragraphs_num：
+   * 免费段数小于总段数是试读截断的防御信号（匿名实测恒相等，
+   * 不得据此预设付费墙文案）。
+   */
+  free_para_count: number;
+  para_count: number;
+  /**
+   * KeyVersion 是 key_version（内容键版本，原样透传）。
+   */
+  key_version: number;
+  /**
+   * AuthorSpeak 是正文内嵌的作者有话说（author_speak），
+   * 独立端点 ugc/item/author/speak 匿名恒空，只用这份。
+   */
+  author_speak?: string;
+  /**
+   * PrevItemID / NextItemID 是 novel_data 的 pre_item_id /
+   * next_item_id（翻章校验；目录顺序仍以 BookDirectory 为准）。
+   */
+  prev_item_id?: string;
+  next_item_id?: string;
+  /**
+   * Order / RealChapterOrder 是 novel_data 的 order /
+   * real_chapter_order（书内章节序，非列表位置）。
+   */
+  order: number;
+  real_chapter_order: number;
+  progress_rate: number;
 }
 
 /**
@@ -638,6 +810,57 @@ export interface Novel {
    * ShowAtEpisode 是播放器推荐该小说时所在的集数。
    */
   show_at_episode?: number;
+}
+
+/**
+ * NovelComment 是小说书评/章评一条（ugc/novel_comment/{book,item}/v1/，
+ * 2026-12-20 + 2026-12-23 匿名实测 code=0）。与短剧剧评
+ * （SeriesReviews，commentapi 体系）是两套，勿混计数口径。
+ */
+export interface NovelComment {
+  id: string;
+  group_id?: string;
+  book_id?: string;
+  item_id?: string;
+  text: string;
+  score: number;
+  digg_count: number;
+  reply_count: number;
+  create_timestamp: number;
+  user_id?: string;
+  user_name?: string;
+  user_avatar?: string;
+  level: number;
+  service_id: number;
+  replies?: NovelCommentReply[];
+}
+
+/**
+ * NovelCommentPage 是书评/章评一页。翻页把 NextOffset 填回
+ * NovelCommentOptions.Offset；HasMore 为假即到底。ScoreCount /
+ * Context 只在书评首页有（score_cnt 与平台原文案）。
+ */
+export interface NovelCommentPage {
+  items: NovelComment[];
+  total: number;
+  score_count: number;
+  has_more: boolean;
+  next_offset: number;
+  context?: string;
+}
+
+/**
+ * NovelCommentReply 是书评条目内嵌的回复预览（detail_reply_list 一条）。
+ */
+export interface NovelCommentReply {
+  id: string;
+  text: string;
+  digg_count: number;
+  create_timestamp: number;
+  user_id?: string;
+  user_name?: string;
+  user_avatar?: string;
+  reply_to_comment_id?: string;
 }
 
 /**
@@ -1495,6 +1718,26 @@ export interface SeriesReviewOptions {
  */
 export interface SeriesReviewReplyOptions {
   cursor?: string;
+  count?: number;
+}
+
+/**
+ * BookDirectoryOptions 是目录增量校验参数：填上次落盘的三个 md5
+ * （BookDirectory 的 BookInfoMD5/CatalogMD5/ItemListMD5），命中的段
+ * 服务端不再下发（见 model.BookDirectory）。全空 = 全量拉取。
+ */
+export interface BookDirectoryOptions {
+  book_info_md5?: string;
+  catalog_md5?: string;
+  item_list_md5?: string;
+}
+
+/**
+ * NovelCommentOptions 是书评/章评一页请求。Offset 是上一页给出的
+ * NextOffset（首页 0）；Count <=0 时用 10。
+ */
+export interface NovelCommentOptions {
+  offset?: number;
   count?: number;
 }
 

@@ -169,43 +169,93 @@ func (c *Client) audioToneCandidates(ctx context.Context, p *DeviceProfile, book
 }
 
 // ChapterContent 读取一章小说正文并解密。正文的内容键与设备身份绑定，
-// 每个身份只需向 /reading/crypt/registerkey 注册一次（见 ensureContentKey）。
+// 每个身份向 /reading/crypt/registerkey 注册一次后整本可读。
 //
-// 章节对匿名身份未解锁时（未注册成功、或付费/VIP 章节）服务端返回
-// content="Invalid"，本方法将其归为 ErrContentLocked，调用方应提示付费，
-// 不要当作故障重试。
+// content="Invalid"（crypt_status=2）是内容键未注册/绑定失效，
+// 不是付费墙：匿名正文全通已实测（含 total_price/is_pub_pay/
+// need_unlock 锚点，2026-12-20）。本方法遇 Invalid 或解密失败时
+// 先自愈——单飞 force 重注册一次 + 同章重试一次（两种失败共用
+// 同一预算，一次调用最多 2 次 full + 1 次额外 registerkey）；
+// 自愈后仍 Invalid 才返回 ErrContentLocked。绝不轮换身份、
+// 不累计身份异常（classifyIdentityFailure 不计此类）。
 func (c *Client) ChapterContent(ctx context.Context, bookID, itemID string) (*model.ChapterContent, error) {
 	return withIdentityGuard(ctx, c, false, func(ctx context.Context) (*model.ChapterContent, error) {
 		if !validID(bookID) || !validID(itemID) {
 			return nil, fmt.Errorf("invalid book or item ID")
 		}
-		content, err := c.chapterContentOnce(ctx, bookID, itemID)
-		if err == nil {
+		start := c.clock()
+		// 身份快照只取一次：register 与 full 共用同一 p，途中
+		// 代际变化（轮换/重置）则丢弃结果、用新身份重走一次，
+		// 不把旧身份的 Invalid 抛给调用方。
+		for restart := 0; ; restart++ {
+			gen := c.identityGeneration()
+			p, err := c.ensureSearchGuest(ctx)
+			if err != nil {
+				return nil, err
+			}
+			content, err := c.chapterContentWithHeal(ctx, p, bookID, itemID)
+			if c.identityGeneration() != gen && restart == 0 {
+				c.novelLogf("chapter_content book=%s item=%s identity_gen_changed restart=1", bookID, itemID)
+				continue
+			}
+			if err != nil {
+				c.novelLogf("chapter_content book=%s item=%s err=%v cost_ms=%d",
+					bookID, itemID, err, c.clock().Sub(start).Milliseconds())
+				return nil, err
+			}
+			c.novelLogf("chapter_content book=%s item=%s crypt_status=%d paragraphs=%d free_para=%d para_total=%d cost_ms=%d",
+				bookID, itemID, content.CryptStatus, len(content.Paragraphs),
+				content.FreeParaCount, content.ParaCount, c.clock().Sub(start).Milliseconds())
 			return content, nil
 		}
-		if !errors.Is(err, errStaleContentKey) {
-			return nil, err
-		}
-		// 缓存的键解不开（服务端换过键）：丢弃缓存、重新注册、再试一次。
-		if _, rerr := c.registerContentKey(ctx, true); rerr != nil {
-			return nil, rerr
-		}
-		return c.chapterContentOnce(ctx, bookID, itemID)
 	})
 }
 
 // errStaleContentKey 表示缓存的正文内容键解不开当前章节。
 var errStaleContentKey = errors.New("openhongguo: cached content key does not decrypt")
 
-func (c *Client) chapterContentOnce(ctx context.Context, bookID, itemID string) (*model.ChapterContent, error) {
-	keyHex, err := c.registerContentKey(ctx, false)
+// errInvalidContent 表示 full 返回 Invalid/空/crypt_status=2
+// （内容键绑定失效），是自愈重试的触发信号，不直接外抛。
+var errInvalidContent = errors.New("openhongguo: chapter content invalid (key binding)")
+
+// chapterContentWithHeal 在同一身份快照 p 上取正文；Invalid 与
+// 解密失败共用一次「force 重注册 + 重试」预算。
+func (c *Client) chapterContentWithHeal(ctx context.Context, p *DeviceProfile, bookID, itemID string) (*model.ChapterContent, error) {
+	keyHex, err := c.registerContentKeyFor(ctx, p, false)
 	if err != nil {
 		return nil, err
 	}
-	p, err := c.ensureSearchGuest(ctx)
-	if err != nil {
+	content, err := c.chapterContentOnce(ctx, p, keyHex, bookID, itemID)
+	if err == nil {
+		return content, nil
+	}
+	if !errors.Is(err, errInvalidContent) && !errors.Is(err, errStaleContentKey) {
 		return nil, err
 	}
+	// 自愈：绑定失效/键已换——同身份 force 重注册一次再试同章。
+	// 不轮换身份：Invalid 不是设备被拒的证据。
+	c.novelLogf("chapter_content_heal book=%s item=%s reason=%v action=reregister_retry_once", bookID, itemID, err)
+	keyHex, rerr := c.registerContentKeyFor(ctx, p, true)
+	if rerr != nil {
+		return nil, rerr
+	}
+	content, err = c.chapterContentOnce(ctx, p, keyHex, bookID, itemID)
+	if err == nil {
+		c.novelLogf("chapter_content_heal book=%s item=%s result=ok", bookID, itemID)
+		return content, nil
+	}
+	if errors.Is(err, errInvalidContent) {
+		c.novelLogf("chapter_content_heal book=%s item=%s result=still_invalid", bookID, itemID)
+		return nil, ErrContentLocked
+	}
+	if errors.Is(err, errStaleContentKey) {
+		c.novelLogf("chapter_content_heal book=%s item=%s result=still_undecryptable", bookID, itemID)
+		return nil, fmt.Errorf("%w: %w", ErrContentLocked, err)
+	}
+	return nil, err
+}
+
+func (c *Client) chapterContentOnce(ctx context.Context, p *DeviceProfile, keyHex, bookID, itemID string) (*model.ChapterContent, error) {
 	ticket := c.clock().UnixMilli()
 	rawQuery, headers := sign.SignGET(protocol.SignedReaderFullPairs(c.identity(p), bookID, itemID), ticket, p.DeviceID, protocol.VersionName, nil)
 	raw, _, err := c.doRaw(ctx, "GET", c.apiOrigin+protocol.PathReaderFull+"?"+rawQuery, anonymousHeaders(c, p, ticket, headers), nil)
@@ -216,41 +266,114 @@ func (c *Client) chapterContentOnce(ctx context.Context, bookID, itemID string) 
 	if err != nil {
 		return nil, err
 	}
-	if full.Content == "" || full.Content == "Invalid" {
-		return nil, ErrContentLocked
+	if full.Content == "" || full.Content == "Invalid" || full.CryptStatus == 2 {
+		return nil, fmt.Errorf("%w: crypt_status=%d", errInvalidContent, full.CryptStatus)
 	}
-	chapterHTML, err := protocol.DecryptChapterContent(full.Content, keyHex)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errStaleContentKey, err)
+	var chapterHTML string
+	if strings.HasPrefix(strings.TrimSpace(full.Content), "<") {
+		// 500003 免加密降级：正文明文 HTML 直通。
+		chapterHTML = full.Content
+	} else {
+		if keyHex == "" {
+			return nil, fmt.Errorf("%w: no content key for encrypted chapter", errInvalidContent)
+		}
+		chapterHTML, err = protocol.DecryptChapterContent(full.Content, keyHex)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", errStaleContentKey, err)
+		}
 	}
 	return &model.ChapterContent{
-		Title:      full.Title,
-		HTML:       chapterHTML,
-		Paragraphs: chapterParagraphs(chapterHTML),
+		BookID:           bookID,
+		ItemID:           itemID,
+		Title:            full.Title,
+		HTML:             chapterHTML,
+		Paragraphs:       chapterParagraphs(chapterHTML),
+		CryptStatus:      full.CryptStatus,
+		CompressStatus:   full.CompressStatus,
+		FreeParaCount:    full.FreeParaNums,
+		ParaCount:        full.ParagraphsNum,
+		KeyVersion:       full.KeyVersion,
+		AuthorSpeak:      full.AuthorSpeak,
+		PrevItemID:       full.PrevItemID,
+		NextItemID:       full.NextItemID,
+		Order:            full.Order,
+		RealChapterOrder: full.RealChapterOrder,
+		ProgressRate:     full.ProgressRate,
 	}, nil
 }
 
-// registerContentKey 返回当前设备身份的正文内容键（大写 hex）。
-// 已注册过就用缓存；force 为真时丢弃缓存重新注册。
-// 注册把（设备 id、用户 id=0）组成的种子用客户端内置固定键加密后提交，
-// 服务端把内容键绑定到该身份并回传同样被固定键包裹的键材料。
+// contentKeyCall 是一次在飞的 registerkey（单飞）：同身份并发
+// 调用（当前章 + 预取 ±1）只发一次 POST，其余等结果后复查缓存；
+// force 调用等在飞的普通注册结束后自己再 force 一次，不被吞掉。
+type contentKeyCall struct {
+	done     chan struct{}
+	deviceID string
+}
+
+// registerContentKey 返回当前设备身份的正文内容键（大写 hex），
+// 身份快照在内部取。章节链请用 registerContentKeyFor 共用快照。
 func (c *Client) registerContentKey(ctx context.Context, force bool) (string, error) {
 	p, err := c.ensureSearchGuest(ctx)
 	if err != nil {
 		return "", err
 	}
-	c.contentKeyMu.Lock()
-	if c.contentKeys == nil {
-		c.contentKeys = map[string]string{}
-	}
-	if !force {
-		if k, ok := c.contentKeys[p.DeviceID]; ok {
-			c.contentKeyMu.Unlock()
-			return k, nil
-		}
-	}
-	c.contentKeyMu.Unlock()
+	return c.registerContentKeyFor(ctx, p, force)
+}
 
+// registerContentKeyFor 在身份快照 p 上取内容键：已注册用缓存；
+// force 丢弃缓存重新注册。并发单飞（见 contentKeyCall）。
+// 500003 免加密降级时返回空键（正文走明文直通），并缓存该状态
+// 避免逐章重复注册。注册种子（设备 id、用户 id=0）用客户端内置
+// 固定键加密提交，服务端把内容键绑定到该身份并回传包裹的键材料。
+func (c *Client) registerContentKeyFor(ctx context.Context, p *DeviceProfile, force bool) (string, error) {
+	for {
+		c.contentKeyMu.Lock()
+		if c.contentKeys == nil {
+			c.contentKeys = map[string]string{}
+		}
+		if !force {
+			if k, ok := c.contentKeys[p.DeviceID]; ok {
+				c.contentKeyMu.Unlock()
+				return k, nil
+			}
+		}
+		if call := c.contentKeyCall; call != nil {
+			done := call.done
+			c.contentKeyMu.Unlock()
+			select {
+			case <-done:
+				// 在飞注册结束：普通调用复查缓存，force 调用
+				// 继续循环自己注册（不复用刚注册的结果冒充 force）。
+				continue
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		call := &contentKeyCall{done: make(chan struct{}), deviceID: p.DeviceID}
+		c.contentKeyCall = call
+		c.contentKeyMu.Unlock()
+
+		keyHex, err := c.doRegisterContentKey(ctx, p, force)
+
+		c.contentKeyMu.Lock()
+		if err == nil {
+			if c.contentKeys == nil {
+				c.contentKeys = map[string]string{}
+			}
+			c.contentKeys[p.DeviceID] = keyHex
+		}
+		if c.contentKeyCall == call {
+			c.contentKeyCall = nil
+		}
+		close(call.done)
+		c.contentKeyMu.Unlock()
+		return keyHex, err
+	}
+}
+
+// doRegisterContentKey 发一次 registerkey POST 并解包内容键。
+func (c *Client) doRegisterContentKey(ctx context.Context, p *DeviceProfile, force bool) (string, error) {
+	start := c.clock()
 	deviceID, err := strconv.ParseInt(p.DeviceID, 10, 64)
 	if err != nil {
 		return "", fmt.Errorf("guest device id %q is not numeric: %w", p.DeviceID, err)
@@ -267,19 +390,30 @@ func (c *Client) registerContentKey(ctx context.Context, force bool) (string, er
 	rawQuery, headers := sign.SignPOST(protocol.PathRegisterKey, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, body, nil)
 	raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathRegisterKey+"?"+rawQuery, anonymousHeaders(c, p, ticket, headers), body)
 	if err != nil {
+		// 传输层已把业务码分类成 CodeError：500003 是免加密降级，
+		// 不是失败——返回空键走明文直通。
+		var ce *CodeError
+		if errors.As(err, &ce) && ce.Code == 500003 {
+			c.novelLogf("register_key force=%v result=degrade_no_crypt cost_ms=%d", force, c.clock().Sub(start).Milliseconds())
+			return "", nil
+		}
+		c.novelLogf("register_key force=%v err=%v cost_ms=%d", force, err, c.clock().Sub(start).Milliseconds())
 		return "", err
 	}
 	keyB64, err := protocol.ParseRegisterKey(raw)
+	if errors.Is(err, protocol.ErrDegradeNoCrypt) {
+		c.novelLogf("register_key force=%v result=degrade_no_crypt cost_ms=%d", force, c.clock().Sub(start).Milliseconds())
+		return "", nil
+	}
 	if err != nil {
+		c.novelLogf("register_key force=%v err=%v cost_ms=%d", force, err, c.clock().Sub(start).Milliseconds())
 		return "", err
 	}
 	keyHex, err := protocol.DeriveContentKey(keyB64)
 	if err != nil {
 		return "", err
 	}
-	c.contentKeyMu.Lock()
-	c.contentKeys[p.DeviceID] = keyHex
-	c.contentKeyMu.Unlock()
+	c.novelLogf("register_key force=%v result=ok cost_ms=%d", force, c.clock().Sub(start).Milliseconds())
 	return keyHex, nil
 }
 

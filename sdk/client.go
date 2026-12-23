@@ -90,6 +90,9 @@ type Client struct {
 	configSnap   *ConfigSnapshot
 	contentKeyMu sync.Mutex
 	contentKeys  map[string]string
+	// contentKeyCall 是在飞的 registerkey 单飞（见 reader.go）：
+	// 当前章与预取并发首章只注册一次，force 自愈不被普通注册吞掉。
+	contentKeyCall *contentKeyCall
 	// epContentMu 保护 epContentTypes：分集 id → 该集 content_type，
 	// 由详情/选集解析时顺手登记（见 series.go 的 seriesDetail），取址
 	// 时据此组 video_model 请求体——PUGC(1001) 等类型上游要求

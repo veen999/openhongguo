@@ -20,7 +20,7 @@ var groups = []group{
 	{"榜单与分类", []string{"ShortRank", "ShortFilterPanel", "ShortFilter", "RankRows", "RankGroups", "Ranking", "Categories", "CategoryLanding"}},
 	{"演员", []string{"Person", "PersonWorks"}},
 	{"评论与弹幕", []string{"CommentList", "CommentPanelList", "CommentReplyList", "SeriesReviews", "SeriesReviewSummary", "SeriesReviewReplies"}},
-	{"小说与听书", []string{"AudioPlayback", "ToneInfo", "ChapterContent"}},
+	{"小说与听书", []string{"AudioPlayback", "ToneInfo", "ChapterContent", "BookDetail", "BookDirectory", "NovelBookComments", "NovelChapterComments"}},
 	{"播放与设备", []string{"ResolvePlayback", "ResolvePlaybackBatch", "SetSigningMode", "SetSigningModeAuto", "UserConfirmSigningMode", "EffectiveSigningMode", "DebugChannels", "ContentKey", "ResetDevice", "IdentityHealth", "ProbePlaybackChannels", "ProbeSigningMode", "FetchConfigSnapshot"}},
 }
 

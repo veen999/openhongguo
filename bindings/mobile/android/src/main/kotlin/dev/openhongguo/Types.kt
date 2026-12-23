@@ -40,6 +40,237 @@ data class Album(
     }
 }
 
+/**
+ * BookDetail 是一本小说的详情本体（bookapi/detail/v1/，2026-12-23
+ * 匿名实测 code=0；目录 all_items 的 book_info 同形）。
+ * TotalPrice / IsPubPay 只是展示元数据：匿名正文全通实测已证它们
+ * 不拦截阅读，不得用作门控或付费墙文案依据。
+ */
+data class BookDetail(
+    val id: String = "",
+    val title: String = "",
+    val author: String = "",
+    val authorId: String = "",
+    val authorAvatar: String = "",
+    val abstract: String = "",
+    val subAbstract: String = "",
+    val cover: String = "",
+    val detailCover: String = "",
+    val category: String = "",
+    val completeCategory: String = "",
+    val tags: List<String> = emptyList(),
+    val genre: Int = 0,
+    val genreType: Int = 0,
+    val gender: Int = 0,
+    /**
+     * CreationStatus / UpdateStatus / Status 原样透传上游状态码
+     * （creation_status / update_status / status），语义随书型而变，
+     * 调用方不要写死枚举文案之外的逻辑。
+     */
+    val creationStatus: Int = 0,
+    val updateStatus: Int = 0,
+    val status: Int = 0,
+    val serialCount: Int = 0,
+    val chapterNumber: Int = 0,
+    val wordNumber: Long = 0L,
+    val readCount: Long = 0L,
+    val readCountAll: Long = 0L,
+    /** ReadCountText / SubInfo 是上游原文案（如「1680人在读」）。 */
+    val readCountText: String = "",
+    val subInfo: String = "",
+    val score: Double = 0.0,
+    val scoreText: String = "",
+    /**
+     * FirstChapterItemID / LastChapterItemID 是首末章 item_id，
+     * 标题原样（禁止用序号合成「第N章」）。
+     */
+    val firstChapterItemId: String = "",
+    val firstChapterTitle: String = "",
+    val lastChapterItemId: String = "",
+    val lastChapterTitle: String = "",
+    /** LastChapterUpdateTime 是 last_chapter_update_time（Unix 秒）。 */
+    val lastChapterUpdateTime: Long = 0L,
+    /**
+     * RelatedAudioBookID 是 related_audio_book_id（"0"/空 = 无独立
+     * 有声书；真人主播挂在该 id 下，见 ToneInfo）。
+     */
+    val relatedAudioBookId: String = "",
+    val ttsStatus: Int = 0,
+    /**
+     * Tones 是 tones 字段拆出的 TTS 音色 id（详情面口径，
+     * 完整音色表走 ToneInfo）。
+     */
+    val tones: List<Int> = emptyList(),
+    val totalPrice: Long = 0L,
+    val isPubPay: Boolean = false,
+    val publisher: String = "",
+    val isbn: String = "",
+    val roles: List<String> = emptyList(),
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("title", title)
+        put("author", author)
+        put("author_id", authorId)
+        put("author_avatar", authorAvatar)
+        put("abstract", abstract)
+        put("sub_abstract", subAbstract)
+        put("cover", cover)
+        put("detail_cover", detailCover)
+        put("category", category)
+        put("complete_category", completeCategory)
+        put("tags", JSONArray(tags))
+        put("genre", genre)
+        put("genre_type", genreType)
+        put("gender", gender)
+        put("creation_status", creationStatus)
+        put("update_status", updateStatus)
+        put("status", status)
+        put("serial_count", serialCount)
+        put("chapter_number", chapterNumber)
+        put("word_number", wordNumber)
+        put("read_count", readCount)
+        put("read_count_all", readCountAll)
+        put("read_count_text", readCountText)
+        put("sub_info", subInfo)
+        put("score", score)
+        put("score_text", scoreText)
+        put("first_chapter_item_id", firstChapterItemId)
+        put("first_chapter_title", firstChapterTitle)
+        put("last_chapter_item_id", lastChapterItemId)
+        put("last_chapter_title", lastChapterTitle)
+        put("last_chapter_update_time", lastChapterUpdateTime)
+        put("related_audio_book_id", relatedAudioBookId)
+        put("tts_status", ttsStatus)
+        put("tones", JSONArray(tones))
+        put("total_price", totalPrice)
+        put("is_pub_pay", isPubPay)
+        put("publisher", publisher)
+        put("isbn", isbn)
+        put("roles", JSONArray(roles))
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): BookDetail = BookDetail(
+            id = o.opt("id").asString(),
+            title = o.opt("title").asString(),
+            author = o.opt("author").asString(),
+            authorId = o.opt("author_id").asString(),
+            authorAvatar = o.opt("author_avatar").asString(),
+            abstract = o.opt("abstract").asString(),
+            subAbstract = o.opt("sub_abstract").asString(),
+            cover = o.opt("cover").asString(),
+            detailCover = o.opt("detail_cover").asString(),
+            category = o.opt("category").asString(),
+            completeCategory = o.opt("complete_category").asString(),
+            tags = o.opt("tags").asList { it.asString() },
+            genre = o.opt("genre").asInt(),
+            genreType = o.opt("genre_type").asInt(),
+            gender = o.opt("gender").asInt(),
+            creationStatus = o.opt("creation_status").asInt(),
+            updateStatus = o.opt("update_status").asInt(),
+            status = o.opt("status").asInt(),
+            serialCount = o.opt("serial_count").asInt(),
+            chapterNumber = o.opt("chapter_number").asInt(),
+            wordNumber = o.opt("word_number").asLong(),
+            readCount = o.opt("read_count").asLong(),
+            readCountAll = o.opt("read_count_all").asLong(),
+            readCountText = o.opt("read_count_text").asString(),
+            subInfo = o.opt("sub_info").asString(),
+            score = o.opt("score").asDouble(),
+            scoreText = o.opt("score_text").asString(),
+            firstChapterItemId = o.opt("first_chapter_item_id").asString(),
+            firstChapterTitle = o.opt("first_chapter_title").asString(),
+            lastChapterItemId = o.opt("last_chapter_item_id").asString(),
+            lastChapterTitle = o.opt("last_chapter_title").asString(),
+            lastChapterUpdateTime = o.opt("last_chapter_update_time").asLong(),
+            relatedAudioBookId = o.opt("related_audio_book_id").asString(),
+            ttsStatus = o.opt("tts_status").asInt(),
+            tones = o.opt("tones").asList { it.asInt() },
+            totalPrice = o.opt("total_price").asLong(),
+            isPubPay = o.opt("is_pub_pay").asBoolean(),
+            publisher = o.opt("publisher").asString(),
+            isbn = o.opt("isbn").asString(),
+            roles = o.opt("roles").asList { it.asString() },
+        )
+    }
+}
+
+/**
+ * BookDirectory 是 directory/all_items/v1/ 的结果：整本目录一次下发。
+ * 带 md5 回传（BookDirectoryOptions）时，命中的段服务端不再下发：
+ * ItemListHit 为真时 Chapters 为空、CatalogHit 为真时 Volumes 为空，
+ * 调用方应保留本地快照；BookInfo 段实测不命中（计数易变），
+ * Book 恒有值。三个 MD5 是本次 field_cache_status 给出的新值，
+ * 落盘后下次回传；注意命中段不回 md5（为空），此时保留旧值，
+ * 且 item 段 md5 实测在两个值间交替，偶发不命中属正常、
+ * 以返回的章节为准刷新快照即可（2026-12-23 实测）。
+ */
+data class BookDirectory(
+    val book: BookDetail? = null,
+    val chapters: List<Chapter> = emptyList(),
+    val volumes: List<BookVolume> = emptyList(),
+    val bookInfoMd5: String = "",
+    val catalogMd5: String = "",
+    val itemListMd5: String = "",
+    val bookInfoHit: Boolean = false,
+    val catalogHit: Boolean = false,
+    val itemListHit: Boolean = false,
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("book", book?.toJson())
+        put("chapters", JSONArray(chapters.map { it.toJson() }))
+        put("volumes", JSONArray(volumes.map { it.toJson() }))
+        put("book_info_md5", bookInfoMd5)
+        put("catalog_md5", catalogMd5)
+        put("item_list_md5", itemListMd5)
+        put("book_info_hit", bookInfoHit)
+        put("catalog_hit", catalogHit)
+        put("item_list_hit", itemListHit)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): BookDirectory = BookDirectory(
+            book = (o.opt("book") as? JSONObject)?.let(BookDetail::fromJson),
+            chapters = o.opt("chapters").asList { Chapter.fromJson(it.asObject()) },
+            volumes = o.opt("volumes").asList { BookVolume.fromJson(it.asObject()) },
+            bookInfoMd5 = o.opt("book_info_md5").asString(),
+            catalogMd5 = o.opt("catalog_md5").asString(),
+            itemListMd5 = o.opt("item_list_md5").asString(),
+            bookInfoHit = o.opt("book_info_hit").asBoolean(),
+            catalogHit = o.opt("catalog_hit").asBoolean(),
+            itemListHit = o.opt("item_list_hit").asBoolean(),
+        )
+    }
+}
+
+/** BookVolume 是目录分卷（catalog_data 一条，出版书有、网文为 null）。 */
+data class BookVolume(
+    val catalogId: String = "",
+    val title: String = "",
+    val itemIds: List<String> = emptyList(),
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("catalog_id", catalogId)
+        put("title", title)
+        put("item_ids", JSONArray(itemIds))
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): BookVolume = BookVolume(
+            catalogId = o.opt("catalog_id").asString(),
+            title = o.opt("title").asString(),
+            itemIds = o.opt("item_ids").asList { it.asString() },
+        )
+    }
+}
+
 /** CategoryPage 是一个分类落地页及其筛选项。 */
 data class CategoryPage(
     val categoryId: String = "",
@@ -87,28 +318,149 @@ data class CategoryPage(
 }
 
 /**
+ * Chapter 是目录里的一章（directory/all_items 的 item_data_list 一条）。
+ * Title 原样展示，禁止用列表序号合成「第N章」（书内编号与位置
+ * 经常不一致，2026-12-20 探针实证）。
+ */
+data class Chapter(
+    val itemId: String = "",
+    val title: String = "",
+    val volumeName: String = "",
+    val wordNumber: Int = 0,
+    /**
+     * ContentMD5 / Version 是正文缓存失效键：任一变化才需重拉正文。
+     * Version 同时是段评 idea/list 的 item_version 必填参数
+     * （不带回 101003，2026-12-23 实测）。
+     */
+    val contentMd5: String = "",
+    val version: String = "",
+    /** FirstPassTime 是 first_pass_time（Unix 秒）。 */
+    val firstPassTime: Long = 0L,
+    val chapterType: Int = 0,
+    /**
+     * NeedUnlock 只是信息角标：need_unlock 章匿名正文可读已实证，
+     * 不得据此禁用点击或显示付费墙。
+     */
+    val needUnlock: Boolean = false,
+    val isReview: Boolean = false,
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("item_id", itemId)
+        put("title", title)
+        put("volume_name", volumeName)
+        put("word_number", wordNumber)
+        put("content_md5", contentMd5)
+        put("version", version)
+        put("first_pass_time", firstPassTime)
+        put("chapter_type", chapterType)
+        put("need_unlock", needUnlock)
+        put("is_review", isReview)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): Chapter = Chapter(
+            itemId = o.opt("item_id").asString(),
+            title = o.opt("title").asString(),
+            volumeName = o.opt("volume_name").asString(),
+            wordNumber = o.opt("word_number").asInt(),
+            contentMd5 = o.opt("content_md5").asString(),
+            version = o.opt("version").asString(),
+            firstPassTime = o.opt("first_pass_time").asLong(),
+            chapterType = o.opt("chapter_type").asInt(),
+            needUnlock = o.opt("need_unlock").asBoolean(),
+            isReview = o.opt("is_review").asBoolean(),
+        )
+    }
+}
+
+/**
  * ChapterContent 是一章小说的正文，已经解密并解压。
  * HTML 是服务端给的章节 HTML（<article> 包裹，段落是 <blk> 元素），
  * Paragraphs 是从中按顺序抽出的纯文本段落，供不想解析 HTML 的调用方直接排版。
  */
 data class ChapterContent(
+    val bookId: String = "",
+    val itemId: String = "",
     val title: String = "",
     val html: String = "",
     val paragraphs: List<String> = emptyList(),
+    /**
+     * CryptStatus 是 reader/full 的 crypt_status：0 正常加密下发，
+     * 2 表示内容键未注册/绑定失效（正文为 "Invalid"，SDK 已自愈
+     * 重注册重试后才返回成功；成功结果里通常为 0）。
+     */
+    val cryptStatus: Int = 0,
+    /** CompressStatus 是 compress_status（压缩形态标记，原样透传）。 */
+    val compressStatus: Int = 0,
+    /**
+     * FreeParaCount / ParaCount 是 free_para_nums / paragraphs_num：
+     * 免费段数小于总段数是试读截断的防御信号（匿名实测恒相等，
+     * 不得据此预设付费墙文案）。
+     */
+    val freeParaCount: Int = 0,
+    val paraCount: Int = 0,
+    /** KeyVersion 是 key_version（内容键版本，原样透传）。 */
+    val keyVersion: Int = 0,
+    /**
+     * AuthorSpeak 是正文内嵌的作者有话说（author_speak），
+     * 独立端点 ugc/item/author/speak 匿名恒空，只用这份。
+     */
+    val authorSpeak: String = "",
+    /**
+     * PrevItemID / NextItemID 是 novel_data 的 pre_item_id /
+     * next_item_id（翻章校验；目录顺序仍以 BookDirectory 为准）。
+     */
+    val prevItemId: String = "",
+    val nextItemId: String = "",
+    /**
+     * Order / RealChapterOrder 是 novel_data 的 order /
+     * real_chapter_order（书内章节序，非列表位置）。
+     */
+    val order: Int = 0,
+    val realChapterOrder: Int = 0,
+    val progressRate: Double = 0.0,
 ) {
     /** 编码成与 Go SDK 相同的 JSON。 */
     fun toJson(): JSONObject = JSONObject().apply {
+        put("book_id", bookId)
+        put("item_id", itemId)
         put("title", title)
         put("html", html)
         put("paragraphs", JSONArray(paragraphs))
+        put("crypt_status", cryptStatus)
+        put("compress_status", compressStatus)
+        put("free_para_count", freeParaCount)
+        put("para_count", paraCount)
+        put("key_version", keyVersion)
+        put("author_speak", authorSpeak)
+        put("prev_item_id", prevItemId)
+        put("next_item_id", nextItemId)
+        put("order", order)
+        put("real_chapter_order", realChapterOrder)
+        put("progress_rate", progressRate)
     }
 
     companion object {
         /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
         fun fromJson(o: JSONObject): ChapterContent = ChapterContent(
+            bookId = o.opt("book_id").asString(),
+            itemId = o.opt("item_id").asString(),
             title = o.opt("title").asString(),
             html = o.opt("html").asString(),
             paragraphs = o.opt("paragraphs").asList { it.asString() },
+            cryptStatus = o.opt("crypt_status").asInt(),
+            compressStatus = o.opt("compress_status").asInt(),
+            freeParaCount = o.opt("free_para_count").asInt(),
+            paraCount = o.opt("para_count").asInt(),
+            keyVersion = o.opt("key_version").asInt(),
+            authorSpeak = o.opt("author_speak").asString(),
+            prevItemId = o.opt("prev_item_id").asString(),
+            nextItemId = o.opt("next_item_id").asString(),
+            order = o.opt("order").asInt(),
+            realChapterOrder = o.opt("real_chapter_order").asInt(),
+            progressRate = o.opt("progress_rate").asDouble(),
         )
     }
 }
@@ -1184,6 +1536,143 @@ data class Novel(
             coverUrl = o.opt("cover_url").asString(),
             coverExpiresAt = o.opt("cover_expires_at").asString(),
             showAtEpisode = o.opt("show_at_episode").asInt(),
+        )
+    }
+}
+
+/**
+ * NovelComment 是小说书评/章评一条（ugc/novel_comment/{book,item}/v1/，
+ * 2026-12-20 + 2026-12-23 匿名实测 code=0）。与短剧剧评
+ * （SeriesReviews，commentapi 体系）是两套，勿混计数口径。
+ */
+data class NovelComment(
+    val id: String = "",
+    val groupId: String = "",
+    val bookId: String = "",
+    val itemId: String = "",
+    val text: String = "",
+    val score: Double = 0.0,
+    val diggCount: Long = 0L,
+    val replyCount: Long = 0L,
+    val createTimestamp: Long = 0L,
+    val userId: String = "",
+    val userName: String = "",
+    val userAvatar: String = "",
+    val level: Int = 0,
+    val serviceId: Int = 0,
+    val replies: List<NovelCommentReply> = emptyList(),
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("group_id", groupId)
+        put("book_id", bookId)
+        put("item_id", itemId)
+        put("text", text)
+        put("score", score)
+        put("digg_count", diggCount)
+        put("reply_count", replyCount)
+        put("create_timestamp", createTimestamp)
+        put("user_id", userId)
+        put("user_name", userName)
+        put("user_avatar", userAvatar)
+        put("level", level)
+        put("service_id", serviceId)
+        put("replies", JSONArray(replies.map { it.toJson() }))
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): NovelComment = NovelComment(
+            id = o.opt("id").asString(),
+            groupId = o.opt("group_id").asString(),
+            bookId = o.opt("book_id").asString(),
+            itemId = o.opt("item_id").asString(),
+            text = o.opt("text").asString(),
+            score = o.opt("score").asDouble(),
+            diggCount = o.opt("digg_count").asLong(),
+            replyCount = o.opt("reply_count").asLong(),
+            createTimestamp = o.opt("create_timestamp").asLong(),
+            userId = o.opt("user_id").asString(),
+            userName = o.opt("user_name").asString(),
+            userAvatar = o.opt("user_avatar").asString(),
+            level = o.opt("level").asInt(),
+            serviceId = o.opt("service_id").asInt(),
+            replies = o.opt("replies").asList { NovelCommentReply.fromJson(it.asObject()) },
+        )
+    }
+}
+
+/**
+ * NovelCommentPage 是书评/章评一页。翻页把 NextOffset 填回
+ * NovelCommentOptions.Offset；HasMore 为假即到底。ScoreCount /
+ * Context 只在书评首页有（score_cnt 与平台原文案）。
+ */
+data class NovelCommentPage(
+    val items: List<NovelComment> = emptyList(),
+    val total: Long = 0L,
+    val scoreCount: Long = 0L,
+    val hasMore: Boolean = false,
+    val nextOffset: Int = 0,
+    val context: String = "",
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("items", JSONArray(items.map { it.toJson() }))
+        put("total", total)
+        put("score_count", scoreCount)
+        put("has_more", hasMore)
+        put("next_offset", nextOffset)
+        put("context", context)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): NovelCommentPage = NovelCommentPage(
+            items = o.opt("items").asList { NovelComment.fromJson(it.asObject()) },
+            total = o.opt("total").asLong(),
+            scoreCount = o.opt("score_count").asLong(),
+            hasMore = o.opt("has_more").asBoolean(),
+            nextOffset = o.opt("next_offset").asInt(),
+            context = o.opt("context").asString(),
+        )
+    }
+}
+
+/** NovelCommentReply 是书评条目内嵌的回复预览（detail_reply_list 一条）。 */
+data class NovelCommentReply(
+    val id: String = "",
+    val text: String = "",
+    val diggCount: Long = 0L,
+    val createTimestamp: Long = 0L,
+    val userId: String = "",
+    val userName: String = "",
+    val userAvatar: String = "",
+    val replyToCommentId: String = "",
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("text", text)
+        put("digg_count", diggCount)
+        put("create_timestamp", createTimestamp)
+        put("user_id", userId)
+        put("user_name", userName)
+        put("user_avatar", userAvatar)
+        put("reply_to_comment_id", replyToCommentId)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): NovelCommentReply = NovelCommentReply(
+            id = o.opt("id").asString(),
+            text = o.opt("text").asString(),
+            diggCount = o.opt("digg_count").asLong(),
+            createTimestamp = o.opt("create_timestamp").asLong(),
+            userId = o.opt("user_id").asString(),
+            userName = o.opt("user_name").asString(),
+            userAvatar = o.opt("user_avatar").asString(),
+            replyToCommentId = o.opt("reply_to_comment_id").asString(),
         )
     }
 }
@@ -2762,6 +3251,37 @@ data class SeriesReviewReplyOptions(
 ) {
     internal fun toJson(): JSONObject = JSONObject().apply {
         cursor?.let { put("cursor", it) }
+        count?.let { put("count", it) }
+    }
+}
+
+/**
+ * BookDirectoryOptions 是目录增量校验参数：填上次落盘的三个 md5
+ * （BookDirectory 的 BookInfoMD5/CatalogMD5/ItemListMD5），命中的段
+ * 服务端不再下发（见 model.BookDirectory）。全空 = 全量拉取。
+ */
+data class BookDirectoryOptions(
+    val bookInfoMd5: String? = null,
+    val catalogMd5: String? = null,
+    val itemListMd5: String? = null,
+) {
+    internal fun toJson(): JSONObject = JSONObject().apply {
+        bookInfoMd5?.let { put("book_info_md5", it) }
+        catalogMd5?.let { put("catalog_md5", it) }
+        itemListMd5?.let { put("item_list_md5", it) }
+    }
+}
+
+/**
+ * NovelCommentOptions 是书评/章评一页请求。Offset 是上一页给出的
+ * NextOffset（首页 0）；Count <=0 时用 10。
+ */
+data class NovelCommentOptions(
+    val offset: Int? = null,
+    val count: Int? = null,
+) {
+    internal fun toJson(): JSONObject = JSONObject().apply {
+        offset?.let { put("offset", it) }
         count?.let { put("count", it) }
     }
 }

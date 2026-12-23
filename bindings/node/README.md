@@ -112,19 +112,23 @@ npm install openhongguo
 | `audioPlayback(bookId, itemId, toneId)` | 加载一章有声书的播放模型，形状与 ResolvePlayback 相同：各码流的地址、编码、大小 |
 | `toneInfo(bookId)` | 查询一本书的音色信息：是否有可播音色，以及本书若是有声书时对应的小说 book_id |
 | `chapterContent(bookId, itemId)` | 读取一章小说正文并解密 |
+| `bookDetail(bookId)` | 加载一本小说的详情本体（bookapi/detail/v1/）：作者/字数/评分/首末章/关联有声书等 |
+| `bookDirectory(bookId, options)` | 加载整本章节目录（directory/all_items/v1/，need_version=true）：章节标题/字数/分卷/content_md5/version 一次下发，大书（2000+ 章约 700KB）调用方应落盘快照并带 md5 增量回传 |
+| `novelBookComments(bookId, options)` | 加载一页小说书评（ugc/novel_comment/book/v1/，详情页书评区）：条目带评分与回复预览，首页另带 ScoreCount 与平台原文案 Context |
+| `novelChapterComments(bookId, itemId, options)` | 加载一页章节评论（ugc/novel_comment/item/v1/，章末评论区） |
 
 ### 播放与设备
 
 | 方法 | 作用 |
 |---|---|
 | `resolvePlayback(episodeId, options)` | 加载一集的播放模型：各清晰度的地址、编码和码率 |
-| `resolvePlaybackBatch(ids)` | 批量解析多集的播放模型 |
+| `resolvePlaybackBatch(ids)` | 批量解析多集的播放模型：官方 multi 批量形状，一次请求携带多集（mixed_video_id_map 普通短剧 key "1"，登记过 content_type 的按真实类型分桶），同一统一身份复用、不逐集注册 |
 | `setSigningMode(mode)` | 切换播放取址的计算方式："local"（默认）/ "unidbg" / "frida"；未知取值按本地计算处理 |
 | `setSigningModeAuto(mode)` | 是设置同步专用入口：App 把策略层自动切换的结果回写为持久化设置后，用本方法把实际生效方式镜像回 SDK（如重启后恢复） |
 | `userConfirmSigningMode(mode)` | 是设置弹层「确认」的专用入口：用户亲手确认的计算方式立即成为生效方式 |
 | `effectiveSigningMode()` | 返回算法策略层当前实际生效的计算方式（"local" / "unidbg" / "frida"） |
 | `debugChannels(episodeId)` | runs each playback issuance channel exactly once for diagnostics and reports per-channel outcome. |
-| `resetDevice()` | 是唯一的主动换身份入口，只能由用户明确触发：丢弃当前匿名身份并注册一台新的目录形状身份 |
+| `resetDevice()` | 是用户手动换身份入口（「我的」明确点击）：丢弃当前匿名身份并注册一台新的 TV 形状身份 |
 | `identityHealth()` | 返回持久化的身份健康状态；尚无身份时返回零值 |
 | `probePlaybackChannels()` | 顺序探测关键本地通道 |
 | `probeSigningMode(mode)` | 快速检测一种计算方式「现在能不能取到流」：弹层检测只做快速实测，不做深度确认——深度确认（多通道复核、试用期复探）是后台判定缓存的活，不该让用户盯着弹层等（2026-11-25 链路级口径下本地检测跑满 128 秒且确认按钮被检测锁死，用户实测痛斥后改为快速口径） |
@@ -281,11 +285,12 @@ try {
 | `MANUAL_RESET_RECOMMENDED` |  | 否 |
 | `REGISTRATION_BACKOFF` |  | 否 |
 | `ANONYMOUS_LIMITED` | 服务端给匿名设备返回了空结果 | 否 |
+| `NO_PLAYABLE_STREAM` | 服务端下发了模型但全部流都是 ByteVC2（系统/ExoPlayer 无解码器） | 否 |
 | `RATE_LIMITED` | 请求太频繁，被服务端限流 | 是 |
 | `TRANSPORT` | 网络请求失败 | 是 |
 | `SIGNATURE_REJECTED` | 服务端拒绝了请求的签名 | 否 |
 | `CONTENT_UNAVAILABLE` | 内容已下架、不存在，或当前调用方无权访问 | 否 |
-| `CONTENT_LOCKED` | 章节正文对当前身份未解锁：内容键未注册成功，或该章节属于付费/VIP 内容，匿名身份读不到 | 否 |
+| `CONTENT_LOCKED` | 章节正文在自愈后仍不可读：SDK 已单飞 force 重注册内容键并重试同章一次，仍返回 Invalid 或仍解密失败 | 否 |
 | `PARAM_INVALID` | 服务端认为请求参数无效 | 否 |
 | `CHALLENGE_REQUIRED` | 服务端要求验证码或其他验证，匿名客户端无法继续 | 否 |
 | `DEVICE_REJECTED` | 匿名设备被服务端确定拒绝 | 否 |

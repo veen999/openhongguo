@@ -175,3 +175,76 @@ func TestSignerPassesThrough(t *testing.T) {
 		t.Errorf("SignerURL = %q, SignerToken = %q", opts.SignerURL, opts.SignerToken)
 	}
 }
+
+// TestNovelMethods 覆盖 novel phase1 四个新 dispatch 方法
+// （bookDetail/bookDirectory/novelBookComments/novelChapterComments）
+// 经 fixtures 回放，不访问网络。
+func TestNovelMethods(t *testing.T) {
+	srv := httptest.NewServer(fixtures.Handler("../../../testdata/protocol"))
+	defer srv.Close()
+	c := newClient(t, srv.URL)
+
+	var detail struct {
+		ID          string  `json:"id"`
+		Title       string  `json:"title"`
+		SerialCount int     `json:"serial_count"`
+		Score       float64 `json:"score"`
+	}
+	if err := call(t, c, "bookDetail", `["6497813467410467854"]`, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.ID != "6497813467410467854" || detail.SerialCount != 209 || detail.Score != 9.1 {
+		t.Fatalf("bookDetail = %+v", detail)
+	}
+
+	var dir struct {
+		Chapters []struct {
+			ItemID  string `json:"item_id"`
+			Version string `json:"version"`
+		} `json:"chapters"`
+		ItemListMD5 string `json:"item_list_md5"`
+		ItemListHit bool   `json:"item_list_hit"`
+	}
+	if err := call(t, c, "bookDirectory", `["6497813467410467854",{}]`, &dir); err != nil {
+		t.Fatal(err)
+	}
+	if len(dir.Chapters) != 2 || dir.Chapters[0].Version != "v1_1_x" || dir.ItemListMD5 != "i1" || dir.ItemListHit {
+		t.Fatalf("bookDirectory = %+v", dir)
+	}
+
+	var page struct {
+		Items []struct {
+			ID      string  `json:"id"`
+			Score   float64 `json:"score"`
+			Replies []struct {
+				ID string `json:"id"`
+			} `json:"replies"`
+		} `json:"items"`
+		Total      int64 `json:"total"`
+		ScoreCount int64 `json:"score_count"`
+		HasMore    bool  `json:"has_more"`
+		NextOffset int   `json:"next_offset"`
+	}
+	if err := call(t, c, "novelBookComments", `["6497813467410467854",{"offset":0,"count":10}]`, &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 || page.Items[0].Score != 8 || len(page.Items[0].Replies) != 1 ||
+		page.Total != 1141 || page.ScoreCount != 1142 || !page.HasMore || page.NextOffset != 10 {
+		t.Fatalf("novelBookComments = %+v", page)
+	}
+
+	var chapterPage struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+		Total   int64 `json:"total"`
+		HasMore bool  `json:"has_more"`
+	}
+	if err := call(t, c, "novelChapterComments",
+		`["6497813467410467854","6497845407140282893",{"offset":0,"count":10}]`, &chapterPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(chapterPage.Items) != 1 || chapterPage.Total != 3 || chapterPage.HasMore {
+		t.Fatalf("novelChapterComments = %+v", chapterPage)
+	}
+}

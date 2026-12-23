@@ -3398,26 +3398,68 @@ func ParseCategoryLanding(raw []byte) (*model.CategoryPage, error) {
 // ErrAnonymousLimited so device rotation can kick in.
 var ErrEmptyModel = errors.New("protocol: response has no media model")
 
+// ErrDegradeNoCrypt marks registerkey code 500003
+// (DEGRADE_NONEED_CRYPT): the service waives encryption for this
+// identity and chapter content may arrive as plaintext HTML. The
+// SDK transport normally surfaces 500003 as a CodeError before
+// parsing; ParseRegisterKey returns this for direct callers too.
+var ErrDegradeNoCrypt = errors.New("protocol: registerkey degrade, no crypt needed")
+
+// ErrKMSKey marks a registerkey response carrying kmskey instead of
+// the wrapped key: that is the native CryptManager path, which this
+// SDK deliberately does not implement (no official .so). It must
+// surface as its own error, never as an empty key.
+var ErrKMSKey = errors.New("protocol: registerkey returned kmskey (native crypt path unsupported)")
+
 // ParseRegisterKey reads a registerkey response and returns the wrapped
-// content key (data.key).
+// content key (data.key). CryptERR codes (500000-500006) are named in
+// the error; 500003 maps to ErrDegradeNoCrypt.
 func ParseRegisterKey(raw []byte) (string, error) {
 	var env struct {
 		Code    flexString `json:"code"`
 		Message string     `json:"message"`
 		Data    struct {
-			Key string `json:"key"`
+			Key    string `json:"key"`
+			KMSKey string `json:"kmskey"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return "", err
 	}
+	if env.Code.String() == "500003" {
+		return "", ErrDegradeNoCrypt
+	}
 	if env.Code.String() != "" && env.Code.String() != "0" {
-		return "", fmt.Errorf("registerkey code %s: %s", env.Code.String(), env.Message)
+		return "", fmt.Errorf("registerkey code %s (%s): %s", env.Code.String(), cryptCodeName(env.Code.String()), env.Message)
+	}
+	if env.Data.Key == "" && env.Data.KMSKey != "" {
+		return "", ErrKMSKey
 	}
 	if env.Data.Key == "" {
 		return "", fmt.Errorf("%w: registerkey returned no key", ErrEmptyModel)
 	}
 	return env.Data.Key, nil
+}
+
+// cryptCodeName names the CryptERR table for error messages.
+func cryptCodeName(code string) string {
+	switch code {
+	case "500000":
+		return "KEY_TOO_OLD"
+	case "500001":
+		return "ESCAPE_KEY"
+	case "500002":
+		return "VERIFY_FAIL"
+	case "500003":
+		return "DEGRADE_NONEED_CRYPT"
+	case "500004":
+		return "CKEY_FAIL"
+	case "500005":
+		return "KMSKEY_FAIL"
+	case "500006":
+		return "UNSUPPORT_VERSION"
+	}
+	return "unknown"
 }
 
 // ParseAudioPlayInfo reads an audio/playinfo response into a media model.
@@ -3466,12 +3508,25 @@ func ParseAudioPlayInfo(raw []byte, itemID string) (*model.Playback, error) {
 
 // ReaderFull is the parsed shape of one /reading/reader/full/v response
 // before decryption. Content holds the wrapped ciphertext; when the
-// identity has not registered a content key (or the chapter is not
-// unlocked for it) Content is the literal string "Invalid".
+// identity has not registered a content key (or its binding lapsed)
+// Content is the literal string "Invalid" with CryptStatus 2 — that
+// is a key-binding state, not a paywall (anonymous full text verified
+// 2026-12-20, paid anchors included).
 type ReaderFull struct {
-	Title       string
-	Content     string
-	CryptStatus int
+	Title          string
+	Content        string
+	CryptStatus    int
+	CompressStatus int
+	FreeParaNums   int
+	ParagraphsNum  int
+	KeyVersion     int
+	AuthorSpeak    string
+	// From novel_data (~140 fields; only navigation/progress mapped).
+	PrevItemID       string
+	NextItemID       string
+	Order            int
+	RealChapterOrder int
+	ProgressRate     float64
 }
 
 // ParseReaderFull reads a reader/full response envelope.
@@ -3480,9 +3535,21 @@ func ParseReaderFull(raw []byte) (*ReaderFull, error) {
 		Code    flexString `json:"code"`
 		Message string     `json:"message"`
 		Data    struct {
-			Title       string `json:"title"`
-			Content     string `json:"content"`
-			CryptStatus int    `json:"crypt_status"`
+			Title          string  `json:"title"`
+			Content        string  `json:"content"`
+			CryptStatus    flexInt `json:"crypt_status"`
+			CompressStatus flexInt `json:"compress_status"`
+			FreeParaNums   flexInt `json:"free_para_nums"`
+			ParagraphsNum  flexInt `json:"paragraphs_num"`
+			KeyVersion     flexInt `json:"key_version"`
+			AuthorSpeak    string  `json:"author_speak"`
+			NovelData      struct {
+				PreItemID        flexString `json:"pre_item_id"`
+				NextItemID       flexString `json:"next_item_id"`
+				Order            flexInt    `json:"order"`
+				RealChapterOrder flexInt    `json:"real_chapter_order"`
+				ProgressRate     flexScore  `json:"progress_rate"`
+			} `json:"novel_data"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -3491,7 +3558,22 @@ func ParseReaderFull(raw []byte) (*ReaderFull, error) {
 	if env.Code.String() != "" && env.Code.String() != "0" {
 		return nil, fmt.Errorf("reader full code %s: %s", env.Code.String(), env.Message)
 	}
-	return &ReaderFull{Title: env.Data.Title, Content: env.Data.Content, CryptStatus: env.Data.CryptStatus}, nil
+	d := env.Data
+	return &ReaderFull{
+		Title:            d.Title,
+		Content:          d.Content,
+		CryptStatus:      int(d.CryptStatus),
+		CompressStatus:   int(d.CompressStatus),
+		FreeParaNums:     int(d.FreeParaNums),
+		ParagraphsNum:    int(d.ParagraphsNum),
+		KeyVersion:       int(d.KeyVersion),
+		AuthorSpeak:      d.AuthorSpeak,
+		PrevItemID:       d.NovelData.PreItemID.String(),
+		NextItemID:       d.NovelData.NextItemID.String(),
+		Order:            int(d.NovelData.Order),
+		RealChapterOrder: int(d.NovelData.RealChapterOrder),
+		ProgressRate:     float64(d.NovelData.ProgressRate),
+	}, nil
 }
 
 // ParseToneInfo reads an audio/toneinfo response: whether the book has

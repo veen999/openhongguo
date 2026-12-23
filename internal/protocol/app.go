@@ -144,6 +144,23 @@ const (
 	// with the book-shaped body instead (see SeriesReviewListBody);
 	// live-verified anonymously 2026-12-04/05.
 	PathSeriesReviewSummary = "/reading/ugc/novel_comment/book/v1/"
+	// PathBookDetail is the novel detail body (bookapi/detail/v1/,
+	// anonymous code=0 verified 2026-12-20 and 2026-12-23; book_id
+	// alone suffices).
+	PathBookDetail = "/reading/bookapi/detail/v1/"
+	// PathBookDirectory is the whole-book chapter directory
+	// (directory/all_items/v1/ with need_version=true; the three
+	// field_cache_status md5s echo back as book_info_md5 /
+	// catalog_data_md5 / item_data_list_md5 and hit segments come
+	// back null — verified 2026-12-23).
+	PathBookDirectory = "/reading/bookapi/directory/all_items/v1/"
+	// PathNovelCommentBook / PathNovelCommentItem are the novel
+	// book-review / chapter-comment lists (ugc/novel_comment/*,
+	// anonymous code=0 verified 2026-12-20 and 2026-12-23; no
+	// service_id needed). The book path is the same route the
+	// series-review summary rides.
+	PathNovelCommentBook = "/reading/ugc/novel_comment/book/v1/"
+	PathNovelCommentItem = "/reading/ugc/novel_comment/item/v1/"
 	// DefaultRankCell is the bookmall cell the 经典 channel serves for the
 	// ranking page (observed: algo 179 推荐榜).
 	DefaultRankCell = "7224069876808155173"

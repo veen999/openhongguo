@@ -4,9 +4,190 @@ package model
 // HTML 是服务端给的章节 HTML（<article> 包裹，段落是 <blk> 元素），
 // Paragraphs 是从中按顺序抽出的纯文本段落，供不想解析 HTML 的调用方直接排版。
 type ChapterContent struct {
+	BookID     string   `json:"book_id,omitempty"`
+	ItemID     string   `json:"item_id,omitempty"`
 	Title      string   `json:"title"`
 	HTML       string   `json:"html"`
 	Paragraphs []string `json:"paragraphs,omitempty"`
+	// CryptStatus 是 reader/full 的 crypt_status：0 正常加密下发，
+	// 2 表示内容键未注册/绑定失效（正文为 "Invalid"，SDK 已自愈
+	// 重注册重试后才返回成功；成功结果里通常为 0）。
+	CryptStatus int `json:"crypt_status"`
+	// CompressStatus 是 compress_status（压缩形态标记，原样透传）。
+	CompressStatus int `json:"compress_status"`
+	// FreeParaCount / ParaCount 是 free_para_nums / paragraphs_num：
+	// 免费段数小于总段数是试读截断的防御信号（匿名实测恒相等，
+	// 不得据此预设付费墙文案）。
+	FreeParaCount int `json:"free_para_count"`
+	ParaCount     int `json:"para_count"`
+	// KeyVersion 是 key_version（内容键版本，原样透传）。
+	KeyVersion int `json:"key_version"`
+	// AuthorSpeak 是正文内嵌的作者有话说（author_speak），
+	// 独立端点 ugc/item/author/speak 匿名恒空，只用这份。
+	AuthorSpeak string `json:"author_speak,omitempty"`
+	// PrevItemID / NextItemID 是 novel_data 的 pre_item_id /
+	// next_item_id（翻章校验；目录顺序仍以 BookDirectory 为准）。
+	PrevItemID string `json:"prev_item_id,omitempty"`
+	NextItemID string `json:"next_item_id,omitempty"`
+	// Order / RealChapterOrder 是 novel_data 的 order /
+	// real_chapter_order（书内章节序，非列表位置）。
+	Order            int     `json:"order"`
+	RealChapterOrder int     `json:"real_chapter_order"`
+	ProgressRate     float64 `json:"progress_rate"`
+}
+
+// BookDetail 是一本小说的详情本体（bookapi/detail/v1/，2026-12-23
+// 匿名实测 code=0；目录 all_items 的 book_info 同形）。
+// TotalPrice / IsPubPay 只是展示元数据：匿名正文全通实测已证它们
+// 不拦截阅读，不得用作门控或付费墙文案依据。
+type BookDetail struct {
+	ID               string   `json:"id"`
+	Title            string   `json:"title"`
+	Author           string   `json:"author,omitempty"`
+	AuthorID         string   `json:"author_id,omitempty"`
+	AuthorAvatar     string   `json:"author_avatar,omitempty"`
+	Abstract         string   `json:"abstract,omitempty"`
+	SubAbstract      string   `json:"sub_abstract,omitempty"`
+	Cover            string   `json:"cover,omitempty"`
+	DetailCover      string   `json:"detail_cover,omitempty"`
+	Category         string   `json:"category,omitempty"`
+	CompleteCategory string   `json:"complete_category,omitempty"`
+	Tags             []string `json:"tags,omitempty"`
+	Genre            int      `json:"genre"`
+	GenreType        int      `json:"genre_type"`
+	Gender           int      `json:"gender"`
+	// CreationStatus / UpdateStatus / Status 原样透传上游状态码
+	// （creation_status / update_status / status），语义随书型而变，
+	// 调用方不要写死枚举文案之外的逻辑。
+	CreationStatus int   `json:"creation_status"`
+	UpdateStatus   int   `json:"update_status"`
+	Status         int   `json:"status"`
+	SerialCount    int   `json:"serial_count"`
+	ChapterNumber  int   `json:"chapter_number"`
+	WordNumber     int64 `json:"word_number"`
+	ReadCount      int64 `json:"read_count"`
+	ReadCountAll   int64 `json:"read_count_all"`
+	// ReadCountText / SubInfo 是上游原文案（如「1680人在读」）。
+	ReadCountText string  `json:"read_count_text,omitempty"`
+	SubInfo       string  `json:"sub_info,omitempty"`
+	Score         float64 `json:"score"`
+	ScoreText     string  `json:"score_text,omitempty"`
+	// FirstChapterItemID / LastChapterItemID 是首末章 item_id，
+	// 标题原样（禁止用序号合成「第N章」）。
+	FirstChapterItemID string `json:"first_chapter_item_id,omitempty"`
+	FirstChapterTitle  string `json:"first_chapter_title,omitempty"`
+	LastChapterItemID  string `json:"last_chapter_item_id,omitempty"`
+	LastChapterTitle   string `json:"last_chapter_title,omitempty"`
+	// LastChapterUpdateTime 是 last_chapter_update_time（Unix 秒）。
+	LastChapterUpdateTime int64 `json:"last_chapter_update_time"`
+	// RelatedAudioBookID 是 related_audio_book_id（"0"/空 = 无独立
+	// 有声书；真人主播挂在该 id 下，见 ToneInfo）。
+	RelatedAudioBookID string `json:"related_audio_book_id,omitempty"`
+	TTSStatus          int    `json:"tts_status"`
+	// Tones 是 tones 字段拆出的 TTS 音色 id（详情面口径，
+	// 完整音色表走 ToneInfo）。
+	Tones      []int    `json:"tones,omitempty"`
+	TotalPrice int64    `json:"total_price"`
+	IsPubPay   bool     `json:"is_pub_pay"`
+	Publisher  string   `json:"publisher,omitempty"`
+	ISBN       string   `json:"isbn,omitempty"`
+	Roles      []string `json:"roles,omitempty"`
+}
+
+// Chapter 是目录里的一章（directory/all_items 的 item_data_list 一条）。
+// Title 原样展示，禁止用列表序号合成「第N章」（书内编号与位置
+// 经常不一致，2026-12-20 探针实证）。
+type Chapter struct {
+	ItemID     string `json:"item_id"`
+	Title      string `json:"title"`
+	VolumeName string `json:"volume_name,omitempty"`
+	WordNumber int    `json:"word_number"`
+	// ContentMD5 / Version 是正文缓存失效键：任一变化才需重拉正文。
+	// Version 同时是段评 idea/list 的 item_version 必填参数
+	// （不带回 101003，2026-12-23 实测）。
+	ContentMD5 string `json:"content_md5,omitempty"`
+	Version    string `json:"version,omitempty"`
+	// FirstPassTime 是 first_pass_time（Unix 秒）。
+	FirstPassTime int64 `json:"first_pass_time"`
+	ChapterType   int   `json:"chapter_type"`
+	// NeedUnlock 只是信息角标：need_unlock 章匿名正文可读已实证，
+	// 不得据此禁用点击或显示付费墙。
+	NeedUnlock bool `json:"need_unlock"`
+	IsReview   bool `json:"is_review"`
+}
+
+// BookVolume 是目录分卷（catalog_data 一条，出版书有、网文为 null）。
+type BookVolume struct {
+	CatalogID string   `json:"catalog_id,omitempty"`
+	Title     string   `json:"title,omitempty"`
+	ItemIDs   []string `json:"item_ids,omitempty"`
+}
+
+// BookDirectory 是 directory/all_items/v1/ 的结果：整本目录一次下发。
+// 带 md5 回传（BookDirectoryOptions）时，命中的段服务端不再下发：
+// ItemListHit 为真时 Chapters 为空、CatalogHit 为真时 Volumes 为空，
+// 调用方应保留本地快照；BookInfo 段实测不命中（计数易变），
+// Book 恒有值。三个 MD5 是本次 field_cache_status 给出的新值，
+// 落盘后下次回传；注意命中段不回 md5（为空），此时保留旧值，
+// 且 item 段 md5 实测在两个值间交替，偶发不命中属正常、
+// 以返回的章节为准刷新快照即可（2026-12-23 实测）。
+type BookDirectory struct {
+	Book     *BookDetail  `json:"book,omitempty"`
+	Chapters []Chapter    `json:"chapters,omitempty"`
+	Volumes  []BookVolume `json:"volumes,omitempty"`
+
+	BookInfoMD5 string `json:"book_info_md5,omitempty"`
+	CatalogMD5  string `json:"catalog_md5,omitempty"`
+	ItemListMD5 string `json:"item_list_md5,omitempty"`
+
+	BookInfoHit bool `json:"book_info_hit"`
+	CatalogHit  bool `json:"catalog_hit"`
+	ItemListHit bool `json:"item_list_hit"`
+}
+
+// NovelCommentReply 是书评条目内嵌的回复预览（detail_reply_list 一条）。
+type NovelCommentReply struct {
+	ID               string `json:"id"`
+	Text             string `json:"text"`
+	DiggCount        int64  `json:"digg_count"`
+	CreateTimestamp  int64  `json:"create_timestamp"`
+	UserID           string `json:"user_id,omitempty"`
+	UserName         string `json:"user_name,omitempty"`
+	UserAvatar       string `json:"user_avatar,omitempty"`
+	ReplyToCommentID string `json:"reply_to_comment_id,omitempty"`
+}
+
+// NovelComment 是小说书评/章评一条（ugc/novel_comment/{book,item}/v1/，
+// 2026-12-20 + 2026-12-23 匿名实测 code=0）。与短剧剧评
+// （SeriesReviews，commentapi 体系）是两套，勿混计数口径。
+type NovelComment struct {
+	ID              string              `json:"id"`
+	GroupID         string              `json:"group_id,omitempty"`
+	BookID          string              `json:"book_id,omitempty"`
+	ItemID          string              `json:"item_id,omitempty"`
+	Text            string              `json:"text"`
+	Score           float64             `json:"score"`
+	DiggCount       int64               `json:"digg_count"`
+	ReplyCount      int64               `json:"reply_count"`
+	CreateTimestamp int64               `json:"create_timestamp"`
+	UserID          string              `json:"user_id,omitempty"`
+	UserName        string              `json:"user_name,omitempty"`
+	UserAvatar      string              `json:"user_avatar,omitempty"`
+	Level           int                 `json:"level"`
+	ServiceID       int                 `json:"service_id"`
+	Replies         []NovelCommentReply `json:"replies,omitempty"`
+}
+
+// NovelCommentPage 是书评/章评一页。翻页把 NextOffset 填回
+// NovelCommentOptions.Offset；HasMore 为假即到底。ScoreCount /
+// Context 只在书评首页有（score_cnt 与平台原文案）。
+type NovelCommentPage struct {
+	Items      []NovelComment `json:"items"`
+	Total      int64          `json:"total"`
+	ScoreCount int64          `json:"score_count"`
+	HasMore    bool           `json:"has_more"`
+	NextOffset int            `json:"next_offset"`
+	Context    string         `json:"context,omitempty"`
 }
 
 // ToneInfo 是有声书的音色信息：这本书是否有可播的音色，

@@ -553,7 +553,10 @@ func withIdentityPolicy[T any](ctx context.Context, c *Client, policy identityPo
 
 func classifyIdentityFailure(err error, policy identityPolicy) (kind string, definitive bool, counts bool) {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, ErrManualResetRecommended) || errors.Is(err, ErrRegistrationBackoff) {
+		errors.Is(err, ErrManualResetRecommended) || errors.Is(err, ErrRegistrationBackoff) ||
+		errors.Is(err, ErrContentLocked) {
+		// ErrContentLocked 是内容键绑定失效（自愈后仍 Invalid），
+		// 不是设备被拒证据：不累计身份异常、不提示重置、不轮换。
 		return "", false, false
 	}
 	var codeErr *CodeError

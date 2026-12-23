@@ -44,6 +44,277 @@ public struct Album: Codable, Hashable, Sendable {
     }
 }
 
+/// BookDetail 是一本小说的详情本体（bookapi/detail/v1/，2026-12-23
+/// 匿名实测 code=0；目录 all_items 的 book_info 同形）。
+/// TotalPrice / IsPubPay 只是展示元数据：匿名正文全通实测已证它们
+/// 不拦截阅读，不得用作门控或付费墙文案依据。
+public struct BookDetail: Codable, Hashable, Sendable {
+    public var id: String
+    public var title: String
+    public var author: String
+    public var authorId: String
+    public var authorAvatar: String
+    public var abstract: String
+    public var subAbstract: String
+    public var cover: String
+    public var detailCover: String
+    public var category: String
+    public var completeCategory: String
+    public var tags: [String]
+    public var genre: Int
+    public var genreType: Int
+    public var gender: Int
+    /// CreationStatus / UpdateStatus / Status 原样透传上游状态码
+    /// （creation_status / update_status / status），语义随书型而变，
+    /// 调用方不要写死枚举文案之外的逻辑。
+    public var creationStatus: Int
+    public var updateStatus: Int
+    public var status: Int
+    public var serialCount: Int
+    public var chapterNumber: Int
+    public var wordNumber: Int
+    public var readCount: Int
+    public var readCountAll: Int
+    /// ReadCountText / SubInfo 是上游原文案（如「1680人在读」）。
+    public var readCountText: String
+    public var subInfo: String
+    public var score: Double
+    public var scoreText: String
+    /// FirstChapterItemID / LastChapterItemID 是首末章 item_id，
+    /// 标题原样（禁止用序号合成「第N章」）。
+    public var firstChapterItemId: String
+    public var firstChapterTitle: String
+    public var lastChapterItemId: String
+    public var lastChapterTitle: String
+    /// LastChapterUpdateTime 是 last_chapter_update_time（Unix 秒）。
+    public var lastChapterUpdateTime: Int
+    /// RelatedAudioBookID 是 related_audio_book_id（"0"/空 = 无独立
+    /// 有声书；真人主播挂在该 id 下，见 ToneInfo）。
+    public var relatedAudioBookId: String
+    public var ttsStatus: Int
+    /// Tones 是 tones 字段拆出的 TTS 音色 id（详情面口径，
+    /// 完整音色表走 ToneInfo）。
+    public var tones: [Int]
+    public var totalPrice: Int
+    public var isPubPay: Bool
+    public var publisher: String
+    public var isbn: String
+    public var roles: [String]
+
+    public init(id: String = "", title: String = "", author: String = "", authorId: String = "", authorAvatar: String = "", abstract: String = "", subAbstract: String = "", cover: String = "", detailCover: String = "", category: String = "", completeCategory: String = "", tags: [String] = [], genre: Int = 0, genreType: Int = 0, gender: Int = 0, creationStatus: Int = 0, updateStatus: Int = 0, status: Int = 0, serialCount: Int = 0, chapterNumber: Int = 0, wordNumber: Int = 0, readCount: Int = 0, readCountAll: Int = 0, readCountText: String = "", subInfo: String = "", score: Double = 0, scoreText: String = "", firstChapterItemId: String = "", firstChapterTitle: String = "", lastChapterItemId: String = "", lastChapterTitle: String = "", lastChapterUpdateTime: Int = 0, relatedAudioBookId: String = "", ttsStatus: Int = 0, tones: [Int] = [], totalPrice: Int = 0, isPubPay: Bool = false, publisher: String = "", isbn: String = "", roles: [String] = []) {
+        self.id = id
+        self.title = title
+        self.author = author
+        self.authorId = authorId
+        self.authorAvatar = authorAvatar
+        self.abstract = abstract
+        self.subAbstract = subAbstract
+        self.cover = cover
+        self.detailCover = detailCover
+        self.category = category
+        self.completeCategory = completeCategory
+        self.tags = tags
+        self.genre = genre
+        self.genreType = genreType
+        self.gender = gender
+        self.creationStatus = creationStatus
+        self.updateStatus = updateStatus
+        self.status = status
+        self.serialCount = serialCount
+        self.chapterNumber = chapterNumber
+        self.wordNumber = wordNumber
+        self.readCount = readCount
+        self.readCountAll = readCountAll
+        self.readCountText = readCountText
+        self.subInfo = subInfo
+        self.score = score
+        self.scoreText = scoreText
+        self.firstChapterItemId = firstChapterItemId
+        self.firstChapterTitle = firstChapterTitle
+        self.lastChapterItemId = lastChapterItemId
+        self.lastChapterTitle = lastChapterTitle
+        self.lastChapterUpdateTime = lastChapterUpdateTime
+        self.relatedAudioBookId = relatedAudioBookId
+        self.ttsStatus = ttsStatus
+        self.tones = tones
+        self.totalPrice = totalPrice
+        self.isPubPay = isPubPay
+        self.publisher = publisher
+        self.isbn = isbn
+        self.roles = roles
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case author
+        case authorId = "author_id"
+        case authorAvatar = "author_avatar"
+        case abstract
+        case subAbstract = "sub_abstract"
+        case cover
+        case detailCover = "detail_cover"
+        case category
+        case completeCategory = "complete_category"
+        case tags
+        case genre
+        case genreType = "genre_type"
+        case gender
+        case creationStatus = "creation_status"
+        case updateStatus = "update_status"
+        case status
+        case serialCount = "serial_count"
+        case chapterNumber = "chapter_number"
+        case wordNumber = "word_number"
+        case readCount = "read_count"
+        case readCountAll = "read_count_all"
+        case readCountText = "read_count_text"
+        case subInfo = "sub_info"
+        case score
+        case scoreText = "score_text"
+        case firstChapterItemId = "first_chapter_item_id"
+        case firstChapterTitle = "first_chapter_title"
+        case lastChapterItemId = "last_chapter_item_id"
+        case lastChapterTitle = "last_chapter_title"
+        case lastChapterUpdateTime = "last_chapter_update_time"
+        case relatedAudioBookId = "related_audio_book_id"
+        case ttsStatus = "tts_status"
+        case tones
+        case totalPrice = "total_price"
+        case isPubPay = "is_pub_pay"
+        case publisher
+        case isbn
+        case roles
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.author = try c.decodeIfPresent(String.self, forKey: .author) ?? ""
+        self.authorId = try c.decodeIfPresent(String.self, forKey: .authorId) ?? ""
+        self.authorAvatar = try c.decodeIfPresent(String.self, forKey: .authorAvatar) ?? ""
+        self.abstract = try c.decodeIfPresent(String.self, forKey: .abstract) ?? ""
+        self.subAbstract = try c.decodeIfPresent(String.self, forKey: .subAbstract) ?? ""
+        self.cover = try c.decodeIfPresent(String.self, forKey: .cover) ?? ""
+        self.detailCover = try c.decodeIfPresent(String.self, forKey: .detailCover) ?? ""
+        self.category = try c.decodeIfPresent(String.self, forKey: .category) ?? ""
+        self.completeCategory = try c.decodeIfPresent(String.self, forKey: .completeCategory) ?? ""
+        self.tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        self.genre = try c.decodeIfPresent(Int.self, forKey: .genre) ?? 0
+        self.genreType = try c.decodeIfPresent(Int.self, forKey: .genreType) ?? 0
+        self.gender = try c.decodeIfPresent(Int.self, forKey: .gender) ?? 0
+        self.creationStatus = try c.decodeIfPresent(Int.self, forKey: .creationStatus) ?? 0
+        self.updateStatus = try c.decodeIfPresent(Int.self, forKey: .updateStatus) ?? 0
+        self.status = try c.decodeIfPresent(Int.self, forKey: .status) ?? 0
+        self.serialCount = try c.decodeIfPresent(Int.self, forKey: .serialCount) ?? 0
+        self.chapterNumber = try c.decodeIfPresent(Int.self, forKey: .chapterNumber) ?? 0
+        self.wordNumber = try c.decodeIfPresent(Int.self, forKey: .wordNumber) ?? 0
+        self.readCount = try c.decodeIfPresent(Int.self, forKey: .readCount) ?? 0
+        self.readCountAll = try c.decodeIfPresent(Int.self, forKey: .readCountAll) ?? 0
+        self.readCountText = try c.decodeIfPresent(String.self, forKey: .readCountText) ?? ""
+        self.subInfo = try c.decodeIfPresent(String.self, forKey: .subInfo) ?? ""
+        self.score = try c.decodeIfPresent(Double.self, forKey: .score) ?? 0
+        self.scoreText = try c.decodeIfPresent(String.self, forKey: .scoreText) ?? ""
+        self.firstChapterItemId = try c.decodeIfPresent(String.self, forKey: .firstChapterItemId) ?? ""
+        self.firstChapterTitle = try c.decodeIfPresent(String.self, forKey: .firstChapterTitle) ?? ""
+        self.lastChapterItemId = try c.decodeIfPresent(String.self, forKey: .lastChapterItemId) ?? ""
+        self.lastChapterTitle = try c.decodeIfPresent(String.self, forKey: .lastChapterTitle) ?? ""
+        self.lastChapterUpdateTime = try c.decodeIfPresent(Int.self, forKey: .lastChapterUpdateTime) ?? 0
+        self.relatedAudioBookId = try c.decodeIfPresent(String.self, forKey: .relatedAudioBookId) ?? ""
+        self.ttsStatus = try c.decodeIfPresent(Int.self, forKey: .ttsStatus) ?? 0
+        self.tones = try c.decodeIfPresent([Int].self, forKey: .tones) ?? []
+        self.totalPrice = try c.decodeIfPresent(Int.self, forKey: .totalPrice) ?? 0
+        self.isPubPay = try c.decodeIfPresent(Bool.self, forKey: .isPubPay) ?? false
+        self.publisher = try c.decodeIfPresent(String.self, forKey: .publisher) ?? ""
+        self.isbn = try c.decodeIfPresent(String.self, forKey: .isbn) ?? ""
+        self.roles = try c.decodeIfPresent([String].self, forKey: .roles) ?? []
+    }
+}
+
+/// BookDirectory 是 directory/all_items/v1/ 的结果：整本目录一次下发。
+/// 带 md5 回传（BookDirectoryOptions）时，命中的段服务端不再下发：
+/// ItemListHit 为真时 Chapters 为空、CatalogHit 为真时 Volumes 为空，
+/// 调用方应保留本地快照；BookInfo 段实测不命中（计数易变），
+/// Book 恒有值。三个 MD5 是本次 field_cache_status 给出的新值，
+/// 落盘后下次回传；注意命中段不回 md5（为空），此时保留旧值，
+/// 且 item 段 md5 实测在两个值间交替，偶发不命中属正常、
+/// 以返回的章节为准刷新快照即可（2026-12-23 实测）。
+public struct BookDirectory: Codable, Hashable, Sendable {
+    public var book: BookDetail?
+    public var chapters: [Chapter]
+    public var volumes: [BookVolume]
+    public var bookInfoMd5: String
+    public var catalogMd5: String
+    public var itemListMd5: String
+    public var bookInfoHit: Bool
+    public var catalogHit: Bool
+    public var itemListHit: Bool
+
+    public init(book: BookDetail? = nil, chapters: [Chapter] = [], volumes: [BookVolume] = [], bookInfoMd5: String = "", catalogMd5: String = "", itemListMd5: String = "", bookInfoHit: Bool = false, catalogHit: Bool = false, itemListHit: Bool = false) {
+        self.book = book
+        self.chapters = chapters
+        self.volumes = volumes
+        self.bookInfoMd5 = bookInfoMd5
+        self.catalogMd5 = catalogMd5
+        self.itemListMd5 = itemListMd5
+        self.bookInfoHit = bookInfoHit
+        self.catalogHit = catalogHit
+        self.itemListHit = itemListHit
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case book
+        case chapters
+        case volumes
+        case bookInfoMd5 = "book_info_md5"
+        case catalogMd5 = "catalog_md5"
+        case itemListMd5 = "item_list_md5"
+        case bookInfoHit = "book_info_hit"
+        case catalogHit = "catalog_hit"
+        case itemListHit = "item_list_hit"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.book = try c.decodeIfPresent(BookDetail.self, forKey: .book)
+        self.chapters = try c.decodeIfPresent([Chapter].self, forKey: .chapters) ?? []
+        self.volumes = try c.decodeIfPresent([BookVolume].self, forKey: .volumes) ?? []
+        self.bookInfoMd5 = try c.decodeIfPresent(String.self, forKey: .bookInfoMd5) ?? ""
+        self.catalogMd5 = try c.decodeIfPresent(String.self, forKey: .catalogMd5) ?? ""
+        self.itemListMd5 = try c.decodeIfPresent(String.self, forKey: .itemListMd5) ?? ""
+        self.bookInfoHit = try c.decodeIfPresent(Bool.self, forKey: .bookInfoHit) ?? false
+        self.catalogHit = try c.decodeIfPresent(Bool.self, forKey: .catalogHit) ?? false
+        self.itemListHit = try c.decodeIfPresent(Bool.self, forKey: .itemListHit) ?? false
+    }
+}
+
+/// BookVolume 是目录分卷（catalog_data 一条，出版书有、网文为 null）。
+public struct BookVolume: Codable, Hashable, Sendable {
+    public var catalogId: String
+    public var title: String
+    public var itemIds: [String]
+
+    public init(catalogId: String = "", title: String = "", itemIds: [String] = []) {
+        self.catalogId = catalogId
+        self.title = title
+        self.itemIds = itemIds
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case catalogId = "catalog_id"
+        case title
+        case itemIds = "item_ids"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.catalogId = try c.decodeIfPresent(String.self, forKey: .catalogId) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.itemIds = try c.decodeIfPresent([String].self, forKey: .itemIds) ?? []
+    }
+}
+
 /// CategoryPage 是一个分类落地页及其筛选项。
 public struct CategoryPage: Codable, Hashable, Sendable {
     public var categoryId: String
@@ -97,31 +368,159 @@ public struct CategoryPage: Codable, Hashable, Sendable {
     }
 }
 
-/// ChapterContent 是一章小说的正文，已经解密并解压。
-/// HTML 是服务端给的章节 HTML（<article> 包裹，段落是 <blk> 元素），
-/// Paragraphs 是从中按顺序抽出的纯文本段落，供不想解析 HTML 的调用方直接排版。
-public struct ChapterContent: Codable, Hashable, Sendable {
+/// Chapter 是目录里的一章（directory/all_items 的 item_data_list 一条）。
+/// Title 原样展示，禁止用列表序号合成「第N章」（书内编号与位置
+/// 经常不一致，2026-12-20 探针实证）。
+public struct Chapter: Codable, Hashable, Sendable {
+    public var itemId: String
     public var title: String
-    public var html: String
-    public var paragraphs: [String]
+    public var volumeName: String
+    public var wordNumber: Int
+    /// ContentMD5 / Version 是正文缓存失效键：任一变化才需重拉正文。
+    /// Version 同时是段评 idea/list 的 item_version 必填参数
+    /// （不带回 101003，2026-12-23 实测）。
+    public var contentMd5: String
+    public var version: String
+    /// FirstPassTime 是 first_pass_time（Unix 秒）。
+    public var firstPassTime: Int
+    public var chapterType: Int
+    /// NeedUnlock 只是信息角标：need_unlock 章匿名正文可读已实证，
+    /// 不得据此禁用点击或显示付费墙。
+    public var needUnlock: Bool
+    public var isReview: Bool
 
-    public init(title: String = "", html: String = "", paragraphs: [String] = []) {
+    public init(itemId: String = "", title: String = "", volumeName: String = "", wordNumber: Int = 0, contentMd5: String = "", version: String = "", firstPassTime: Int = 0, chapterType: Int = 0, needUnlock: Bool = false, isReview: Bool = false) {
+        self.itemId = itemId
         self.title = title
-        self.html = html
-        self.paragraphs = paragraphs
+        self.volumeName = volumeName
+        self.wordNumber = wordNumber
+        self.contentMd5 = contentMd5
+        self.version = version
+        self.firstPassTime = firstPassTime
+        self.chapterType = chapterType
+        self.needUnlock = needUnlock
+        self.isReview = isReview
     }
 
     enum CodingKeys: String, CodingKey {
+        case itemId = "item_id"
         case title
-        case html
-        case paragraphs
+        case volumeName = "volume_name"
+        case wordNumber = "word_number"
+        case contentMd5 = "content_md5"
+        case version
+        case firstPassTime = "first_pass_time"
+        case chapterType = "chapter_type"
+        case needUnlock = "need_unlock"
+        case isReview = "is_review"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.itemId = try c.decodeIfPresent(String.self, forKey: .itemId) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.volumeName = try c.decodeIfPresent(String.self, forKey: .volumeName) ?? ""
+        self.wordNumber = try c.decodeIfPresent(Int.self, forKey: .wordNumber) ?? 0
+        self.contentMd5 = try c.decodeIfPresent(String.self, forKey: .contentMd5) ?? ""
+        self.version = try c.decodeIfPresent(String.self, forKey: .version) ?? ""
+        self.firstPassTime = try c.decodeIfPresent(Int.self, forKey: .firstPassTime) ?? 0
+        self.chapterType = try c.decodeIfPresent(Int.self, forKey: .chapterType) ?? 0
+        self.needUnlock = try c.decodeIfPresent(Bool.self, forKey: .needUnlock) ?? false
+        self.isReview = try c.decodeIfPresent(Bool.self, forKey: .isReview) ?? false
+    }
+}
+
+/// ChapterContent 是一章小说的正文，已经解密并解压。
+/// HTML 是服务端给的章节 HTML（<article> 包裹，段落是 <blk> 元素），
+/// Paragraphs 是从中按顺序抽出的纯文本段落，供不想解析 HTML 的调用方直接排版。
+public struct ChapterContent: Codable, Hashable, Sendable {
+    public var bookId: String
+    public var itemId: String
+    public var title: String
+    public var html: String
+    public var paragraphs: [String]
+    /// CryptStatus 是 reader/full 的 crypt_status：0 正常加密下发，
+    /// 2 表示内容键未注册/绑定失效（正文为 "Invalid"，SDK 已自愈
+    /// 重注册重试后才返回成功；成功结果里通常为 0）。
+    public var cryptStatus: Int
+    /// CompressStatus 是 compress_status（压缩形态标记，原样透传）。
+    public var compressStatus: Int
+    /// FreeParaCount / ParaCount 是 free_para_nums / paragraphs_num：
+    /// 免费段数小于总段数是试读截断的防御信号（匿名实测恒相等，
+    /// 不得据此预设付费墙文案）。
+    public var freeParaCount: Int
+    public var paraCount: Int
+    /// KeyVersion 是 key_version（内容键版本，原样透传）。
+    public var keyVersion: Int
+    /// AuthorSpeak 是正文内嵌的作者有话说（author_speak），
+    /// 独立端点 ugc/item/author/speak 匿名恒空，只用这份。
+    public var authorSpeak: String
+    /// PrevItemID / NextItemID 是 novel_data 的 pre_item_id /
+    /// next_item_id（翻章校验；目录顺序仍以 BookDirectory 为准）。
+    public var prevItemId: String
+    public var nextItemId: String
+    /// Order / RealChapterOrder 是 novel_data 的 order /
+    /// real_chapter_order（书内章节序，非列表位置）。
+    public var order: Int
+    public var realChapterOrder: Int
+    public var progressRate: Double
+
+    public init(bookId: String = "", itemId: String = "", title: String = "", html: String = "", paragraphs: [String] = [], cryptStatus: Int = 0, compressStatus: Int = 0, freeParaCount: Int = 0, paraCount: Int = 0, keyVersion: Int = 0, authorSpeak: String = "", prevItemId: String = "", nextItemId: String = "", order: Int = 0, realChapterOrder: Int = 0, progressRate: Double = 0) {
+        self.bookId = bookId
+        self.itemId = itemId
+        self.title = title
+        self.html = html
+        self.paragraphs = paragraphs
+        self.cryptStatus = cryptStatus
+        self.compressStatus = compressStatus
+        self.freeParaCount = freeParaCount
+        self.paraCount = paraCount
+        self.keyVersion = keyVersion
+        self.authorSpeak = authorSpeak
+        self.prevItemId = prevItemId
+        self.nextItemId = nextItemId
+        self.order = order
+        self.realChapterOrder = realChapterOrder
+        self.progressRate = progressRate
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case bookId = "book_id"
+        case itemId = "item_id"
+        case title
+        case html
+        case paragraphs
+        case cryptStatus = "crypt_status"
+        case compressStatus = "compress_status"
+        case freeParaCount = "free_para_count"
+        case paraCount = "para_count"
+        case keyVersion = "key_version"
+        case authorSpeak = "author_speak"
+        case prevItemId = "prev_item_id"
+        case nextItemId = "next_item_id"
+        case order
+        case realChapterOrder = "real_chapter_order"
+        case progressRate = "progress_rate"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.bookId = try c.decodeIfPresent(String.self, forKey: .bookId) ?? ""
+        self.itemId = try c.decodeIfPresent(String.self, forKey: .itemId) ?? ""
         self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         self.html = try c.decodeIfPresent(String.self, forKey: .html) ?? ""
         self.paragraphs = try c.decodeIfPresent([String].self, forKey: .paragraphs) ?? []
+        self.cryptStatus = try c.decodeIfPresent(Int.self, forKey: .cryptStatus) ?? 0
+        self.compressStatus = try c.decodeIfPresent(Int.self, forKey: .compressStatus) ?? 0
+        self.freeParaCount = try c.decodeIfPresent(Int.self, forKey: .freeParaCount) ?? 0
+        self.paraCount = try c.decodeIfPresent(Int.self, forKey: .paraCount) ?? 0
+        self.keyVersion = try c.decodeIfPresent(Int.self, forKey: .keyVersion) ?? 0
+        self.authorSpeak = try c.decodeIfPresent(String.self, forKey: .authorSpeak) ?? ""
+        self.prevItemId = try c.decodeIfPresent(String.self, forKey: .prevItemId) ?? ""
+        self.nextItemId = try c.decodeIfPresent(String.self, forKey: .nextItemId) ?? ""
+        self.order = try c.decodeIfPresent(Int.self, forKey: .order) ?? 0
+        self.realChapterOrder = try c.decodeIfPresent(Int.self, forKey: .realChapterOrder) ?? 0
+        self.progressRate = try c.decodeIfPresent(Double.self, forKey: .progressRate) ?? 0
     }
 }
 
@@ -1298,6 +1697,168 @@ public struct Novel: Codable, Hashable, Sendable {
         self.coverUrl = try c.decodeIfPresent(String.self, forKey: .coverUrl) ?? ""
         self.coverExpiresAt = try c.decodeIfPresent(String.self, forKey: .coverExpiresAt) ?? ""
         self.showAtEpisode = try c.decodeIfPresent(Int.self, forKey: .showAtEpisode) ?? 0
+    }
+}
+
+/// NovelComment 是小说书评/章评一条（ugc/novel_comment/{book,item}/v1/，
+/// 2026-12-20 + 2026-12-23 匿名实测 code=0）。与短剧剧评
+/// （SeriesReviews，commentapi 体系）是两套，勿混计数口径。
+public struct NovelComment: Codable, Hashable, Sendable {
+    public var id: String
+    public var groupId: String
+    public var bookId: String
+    public var itemId: String
+    public var text: String
+    public var score: Double
+    public var diggCount: Int
+    public var replyCount: Int
+    public var createTimestamp: Int
+    public var userId: String
+    public var userName: String
+    public var userAvatar: String
+    public var level: Int
+    public var serviceId: Int
+    public var replies: [NovelCommentReply]
+
+    public init(id: String = "", groupId: String = "", bookId: String = "", itemId: String = "", text: String = "", score: Double = 0, diggCount: Int = 0, replyCount: Int = 0, createTimestamp: Int = 0, userId: String = "", userName: String = "", userAvatar: String = "", level: Int = 0, serviceId: Int = 0, replies: [NovelCommentReply] = []) {
+        self.id = id
+        self.groupId = groupId
+        self.bookId = bookId
+        self.itemId = itemId
+        self.text = text
+        self.score = score
+        self.diggCount = diggCount
+        self.replyCount = replyCount
+        self.createTimestamp = createTimestamp
+        self.userId = userId
+        self.userName = userName
+        self.userAvatar = userAvatar
+        self.level = level
+        self.serviceId = serviceId
+        self.replies = replies
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case groupId = "group_id"
+        case bookId = "book_id"
+        case itemId = "item_id"
+        case text
+        case score
+        case diggCount = "digg_count"
+        case replyCount = "reply_count"
+        case createTimestamp = "create_timestamp"
+        case userId = "user_id"
+        case userName = "user_name"
+        case userAvatar = "user_avatar"
+        case level
+        case serviceId = "service_id"
+        case replies
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.groupId = try c.decodeIfPresent(String.self, forKey: .groupId) ?? ""
+        self.bookId = try c.decodeIfPresent(String.self, forKey: .bookId) ?? ""
+        self.itemId = try c.decodeIfPresent(String.self, forKey: .itemId) ?? ""
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.score = try c.decodeIfPresent(Double.self, forKey: .score) ?? 0
+        self.diggCount = try c.decodeIfPresent(Int.self, forKey: .diggCount) ?? 0
+        self.replyCount = try c.decodeIfPresent(Int.self, forKey: .replyCount) ?? 0
+        self.createTimestamp = try c.decodeIfPresent(Int.self, forKey: .createTimestamp) ?? 0
+        self.userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
+        self.userName = try c.decodeIfPresent(String.self, forKey: .userName) ?? ""
+        self.userAvatar = try c.decodeIfPresent(String.self, forKey: .userAvatar) ?? ""
+        self.level = try c.decodeIfPresent(Int.self, forKey: .level) ?? 0
+        self.serviceId = try c.decodeIfPresent(Int.self, forKey: .serviceId) ?? 0
+        self.replies = try c.decodeIfPresent([NovelCommentReply].self, forKey: .replies) ?? []
+    }
+}
+
+/// NovelCommentPage 是书评/章评一页。翻页把 NextOffset 填回
+/// NovelCommentOptions.Offset；HasMore 为假即到底。ScoreCount /
+/// Context 只在书评首页有（score_cnt 与平台原文案）。
+public struct NovelCommentPage: Codable, Hashable, Sendable {
+    public var items: [NovelComment]
+    public var total: Int
+    public var scoreCount: Int
+    public var hasMore: Bool
+    public var nextOffset: Int
+    public var context: String
+
+    public init(items: [NovelComment] = [], total: Int = 0, scoreCount: Int = 0, hasMore: Bool = false, nextOffset: Int = 0, context: String = "") {
+        self.items = items
+        self.total = total
+        self.scoreCount = scoreCount
+        self.hasMore = hasMore
+        self.nextOffset = nextOffset
+        self.context = context
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case items
+        case total
+        case scoreCount = "score_count"
+        case hasMore = "has_more"
+        case nextOffset = "next_offset"
+        case context
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.items = try c.decodeIfPresent([NovelComment].self, forKey: .items) ?? []
+        self.total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
+        self.scoreCount = try c.decodeIfPresent(Int.self, forKey: .scoreCount) ?? 0
+        self.hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore) ?? false
+        self.nextOffset = try c.decodeIfPresent(Int.self, forKey: .nextOffset) ?? 0
+        self.context = try c.decodeIfPresent(String.self, forKey: .context) ?? ""
+    }
+}
+
+/// NovelCommentReply 是书评条目内嵌的回复预览（detail_reply_list 一条）。
+public struct NovelCommentReply: Codable, Hashable, Sendable {
+    public var id: String
+    public var text: String
+    public var diggCount: Int
+    public var createTimestamp: Int
+    public var userId: String
+    public var userName: String
+    public var userAvatar: String
+    public var replyToCommentId: String
+
+    public init(id: String = "", text: String = "", diggCount: Int = 0, createTimestamp: Int = 0, userId: String = "", userName: String = "", userAvatar: String = "", replyToCommentId: String = "") {
+        self.id = id
+        self.text = text
+        self.diggCount = diggCount
+        self.createTimestamp = createTimestamp
+        self.userId = userId
+        self.userName = userName
+        self.userAvatar = userAvatar
+        self.replyToCommentId = replyToCommentId
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case text
+        case diggCount = "digg_count"
+        case createTimestamp = "create_timestamp"
+        case userId = "user_id"
+        case userName = "user_name"
+        case userAvatar = "user_avatar"
+        case replyToCommentId = "reply_to_comment_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.diggCount = try c.decodeIfPresent(Int.self, forKey: .diggCount) ?? 0
+        self.createTimestamp = try c.decodeIfPresent(Int.self, forKey: .createTimestamp) ?? 0
+        self.userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
+        self.userName = try c.decodeIfPresent(String.self, forKey: .userName) ?? ""
+        self.userAvatar = try c.decodeIfPresent(String.self, forKey: .userAvatar) ?? ""
+        self.replyToCommentId = try c.decodeIfPresent(String.self, forKey: .replyToCommentId) ?? ""
     }
 }
 
@@ -3020,6 +3581,39 @@ public struct SeriesReviewReplyOptions: Encodable, Hashable, Sendable {
 
     public init(cursor: String? = nil, count: Int? = nil) {
         self.cursor = cursor
+        self.count = count
+    }
+}
+
+/// BookDirectoryOptions 是目录增量校验参数：填上次落盘的三个 md5
+/// （BookDirectory 的 BookInfoMD5/CatalogMD5/ItemListMD5），命中的段
+/// 服务端不再下发（见 model.BookDirectory）。全空 = 全量拉取。
+public struct BookDirectoryOptions: Encodable, Hashable, Sendable {
+    public var bookInfoMd5: String?
+    public var catalogMd5: String?
+    public var itemListMd5: String?
+
+    public init(bookInfoMd5: String? = nil, catalogMd5: String? = nil, itemListMd5: String? = nil) {
+        self.bookInfoMd5 = bookInfoMd5
+        self.catalogMd5 = catalogMd5
+        self.itemListMd5 = itemListMd5
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case bookInfoMd5 = "book_info_md5"
+        case catalogMd5 = "catalog_md5"
+        case itemListMd5 = "item_list_md5"
+    }
+}
+
+/// NovelCommentOptions 是书评/章评一页请求。Offset 是上一页给出的
+/// NextOffset（首页 0）；Count <=0 时用 10。
+public struct NovelCommentOptions: Encodable, Hashable, Sendable {
+    public var offset: Int?
+    public var count: Int?
+
+    public init(offset: Int? = nil, count: Int? = nil) {
+        self.offset = offset
         self.count = count
     }
 }

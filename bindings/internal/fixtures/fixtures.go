@@ -19,6 +19,10 @@ var routes = map[string]string{
 	"/novel/player/video_detail/v1/":                      "series-response.json",
 	"/novel/player/video_model/v1/":                       "drm-playback.json",
 	"/novel/commentapi/comment/list/7100000000000201/v1/": "danmaku-response.json",
+	"/reading/bookapi/detail/v1/":                         "book-detail.json",
+	"/reading/bookapi/directory/all_items/v1/":            "book-directory.json",
+	"/reading/ugc/novel_comment/book/v1/":                 "novel-comment-book.json",
+	"/reading/ugc/novel_comment/item/v1/":                 "novel-comment-item.json",
 }
 
 // Handler 返回回放 dir（即 testdata/protocol）下样本的 HTTP 处理器。

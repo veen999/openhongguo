@@ -487,9 +487,25 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
     suspend fun toneInfo(bookId: String): ToneInfo =
         ToneInfo.fromJson(call("toneInfo", bookId).asObject())
 
-    /** 一章小说正文（已解密）；付费或未解锁章节抛 CONTENT_LOCKED。 */
+    /** 一章小说正文（已解密）；内容键绑定失效时 SDK 先自愈重注册重试一次，仍失败才抛 CONTENT_LOCKED（不是付费墙）。 */
     suspend fun chapterContent(bookId: String, itemId: String): ChapterContent =
         ChapterContent.fromJson(call("chapterContent", bookId, itemId).asObject())
+
+    /** 一本小说的详情本体（作者/字数/评分/首末章/关联有声书）。 */
+    suspend fun bookDetail(bookId: String): BookDetail =
+        BookDetail.fromJson(call("bookDetail", bookId).asObject())
+
+    /** 整本章节目录；options 带上次落盘 md5 时命中的段不再下发（hit 标记为真、列表为空，保留本地快照）。 */
+    suspend fun bookDirectory(bookId: String, options: BookDirectoryOptions = BookDirectoryOptions()): BookDirectory =
+        BookDirectory.fromJson(call("bookDirectory", bookId, options.toJson()).asObject())
+
+    /** 一页小说书评（详情页书评区）；翻页把返回的 nextOffset 填回 options.offset。 */
+    suspend fun novelBookComments(bookId: String, options: NovelCommentOptions = NovelCommentOptions()): NovelCommentPage =
+        NovelCommentPage.fromJson(call("novelBookComments", bookId, options.toJson()).asObject())
+
+    /** 一页章节评论（章末评论区）；分页口径同 novelBookComments。 */
+    suspend fun novelChapterComments(bookId: String, itemId: String, options: NovelCommentOptions = NovelCommentOptions()): NovelCommentPage =
+        NovelCommentPage.fromJson(call("novelChapterComments", bookId, itemId, options.toJson()).asObject())
 
     /** 用户手动重置匿名身份：丢弃当前身份并立即注册一台新的统一身份。 */
     suspend fun resetDevice() {

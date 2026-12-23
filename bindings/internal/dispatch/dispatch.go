@@ -432,6 +432,36 @@ var methods = map[string]method{
 		}
 		return c.ChapterContent(ctx, bookID, itemID)
 	},
+	"bookDetail": oneString(func(ctx context.Context, c *sdk.Client, id string) (any, error) {
+		return c.BookDetail(ctx, id)
+	}),
+	"bookDirectory": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
+		var bookID string
+		var o sdk.BookDirectoryOptions
+		if err := args2(a, &bookID, &o); err != nil {
+			return nil, err
+		}
+		return c.BookDirectory(ctx, bookID, o)
+	},
+	"novelBookComments": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
+		var bookID string
+		var o sdk.NovelCommentOptions
+		if err := args2(a, &bookID, &o); err != nil {
+			return nil, err
+		}
+		return c.NovelBookComments(ctx, bookID, o)
+	},
+	"novelChapterComments": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
+		var bookID, itemID string
+		var o sdk.NovelCommentOptions
+		if err := args2(a, &bookID, &itemID); err != nil {
+			return nil, err
+		}
+		if err := arg(a, 2, &o); err != nil {
+			return nil, err
+		}
+		return c.NovelChapterComments(ctx, bookID, itemID, o)
+	},
 	"resetDevice": func(ctx context.Context, c *sdk.Client, _ []json.RawMessage) (any, error) {
 		return nil, c.ResetDevice(ctx)
 	},
