@@ -66,6 +66,22 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, opts Pla
 	}
 	ctx = c.withIdentityGeneration(ctx)
 	ctx, bvc2Capture := withBvc2Capture(ctx)
+	// bvc2 分桶记忆直达：本身份近期确认全 ByteVC2 且 dl=4 救援
+	// 成功过（官方靠自带软解零翻桶，我们靠记住桶直走 dl=4），
+	// 取址第一发就是 PLAYER dl=4，跳过串行空通道与 bvc2 确认
+	// （盒实测整链 1.8s → 一发 0.31–0.58s）。失败即清记并落回
+	// 正常链，最坏多付一发。检测/隔离链不走（probeProfile）。
+	if c.signingMode() == SigningModeLocal && probeProfile(ctx) == nil && !isProbeFast(ctx) {
+		if pb, err, tried := c.tryBvc2BucketDL4(ctx, episodeID); tried && pb != nil {
+			if opts.Speculative || opts.RefreshModel {
+				if c.identityGenCurrent(ctx) {
+					c.storePlaybackModel(episodeID, pb)
+				}
+			}
+			c.noteIdentitySuccess(ctx, "playback_empty", "device_rejected")
+			return pb, err
+		}
+	}
 	playback, err := c.resolvePlaybackOnce(ctx, episodeID, opts)
 	// 全 ByteVC2 快速路径（2026-12-23 深挖实测）：同主身份
 	// PLAYER device_level=4 一发翻 bytevc1（0.31–0.58s）→
@@ -416,6 +432,7 @@ func (c *Client) resolvePlaybackChainOutcome(ctx context.Context, episodeID stri
 		chain = append(chain, playbackChainAttempt{name, attempts[name]})
 	}
 	attempt := func(a playbackChainAttempt) (*model.Playback, error) {
+		start := c.clock()
 		playback, err := c.attemptPlaybackChannel(ctx, a.name, a.fn)
 		if c.logger != nil {
 			result := "empty"
@@ -427,7 +444,8 @@ func (c *Client) resolvePlaybackChainOutcome(ctx context.Context, episodeID stri
 			case err != nil && !isEmptyIssuanceError(err):
 				result = "error"
 			}
-			c.logger.Printf("playback chain channel=%s result=%s", a.name, result)
+			c.logger.Printf("playback chain channel=%s result=%s cost_ms=%d",
+				a.name, result, c.clock().Sub(start).Milliseconds())
 		}
 		return playback, err
 	}
@@ -707,10 +725,56 @@ func (c *Client) resolveBvc2FastPath(ctx context.Context, episodeID, capturedFal
 			return c.resolvePlaybackViaFallbackAPI(fetchCtx, episodeID, fallbackAPI)
 		},
 		func(stage string) {
+			if stage == "player-dl4" {
+				c.noteBvc2Bucket(ctx)
+			}
 			if c.logger != nil {
 				c.logger.Printf("playback bvc2 fast path rescued stage=%s", stage)
 			}
 		})
+}
+
+// bvc2BucketTTL 是分桶记忆有效期：编码桶按身份+集确定性分桶
+// （探针实证相邻集同桶），30 分钟足够覆盖一轮连播；过期后
+// 下一集走正常链重新确认，避免身份相位翻转后长期直走 dl=4
+// 烧 PLAYER 发放。
+const bvc2BucketTTL = 30 * time.Minute
+
+// noteBvc2Bucket 记录本身份落入全 ByteVC2 桶（dl=4 救援成功
+// 才记，fallback-api 成功不证明 dl=4 可用不记）。
+func (c *Client) noteBvc2Bucket(ctx context.Context) {
+	if !c.identityGenCurrent(ctx) {
+		return
+	}
+	c.bvc2BucketGen.Store(c.identityGeneration())
+	c.bvc2BucketUntilMs.Store(c.clock().Add(bvc2BucketTTL).UnixMilli())
+}
+
+// tryBvc2BucketDL4 分桶记忆有效时直走 PLAYER dl=4 一发。
+// tried=false 表示无记忆/已过期/代际不符，未发请求；tried=true
+// 且 pb=nil 表示 dl=4 本发失败（已清记），调用方落回正常链。
+func (c *Client) tryBvc2BucketDL4(ctx context.Context, episodeID string) (*model.Playback, error, bool) {
+	if c.bvc2BucketGen.Load() != c.identityGeneration() ||
+		c.clock().UnixMilli() >= c.bvc2BucketUntilMs.Load() {
+		return nil, nil, false
+	}
+	fastCtx, cancel := context.WithTimeout(withResignBypass(ctx), bvc2FastTimeout)
+	defer cancel()
+	start := c.clock()
+	pb, err := c.resolvePlaybackViaPlayerLevel(fastCtx, episodeID, 4)
+	if pb != nil && pb.HasPlayableStream() {
+		c.noteBvc2Bucket(ctx)
+		if c.logger != nil {
+			c.logger.Printf("playback bvc2 bucket dl4 hit cost_ms=%d",
+				c.clock().Sub(start).Milliseconds())
+		}
+		return pb, err, true
+	}
+	c.bvc2BucketUntilMs.Store(0)
+	if c.logger != nil {
+		c.logger.Printf("playback bvc2 bucket dl4 miss, fall back to chain")
+	}
+	return nil, err, true
 }
 
 // runBvc2FastPath 是快速路径的顺序编排（可单测）：dl=4 先，

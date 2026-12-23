@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/beilunyang/openhongguo/internal/protocol"
 	"github.com/beilunyang/openhongguo/sdk/model"
@@ -223,5 +224,25 @@ func TestBvc2ShortCircuitGate(t *testing.T) {
 	c.SetSigningMode("unidbg")
 	if c.bvc2ShortCircuitEnabled(context.Background(), SigningModeLocal) {
 		t.Fatal("remote anchor must not short-circuit (no dl4 fast path)")
+	}
+}
+
+// 分桶记忆门控：无记忆/过期/代际不符时不发请求（tried=false）。
+func TestBvc2BucketGate(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	c := &Client{clock: func() time.Time { return now }}
+	ctx := c.withIdentityGeneration(context.Background())
+	if _, _, tried := c.tryBvc2BucketDL4(ctx, "7704571331030830105"); tried {
+		t.Fatal("no bucket memory must not fetch")
+	}
+	c.noteBvc2Bucket(ctx)
+	now = now.Add(bvc2BucketTTL + time.Second)
+	if _, _, tried := c.tryBvc2BucketDL4(ctx, "7704571331030830105"); tried {
+		t.Fatal("expired bucket must not fetch")
+	}
+	now = now.Add(-bvc2BucketTTL)
+	c.identityGen.Add(1)
+	if _, _, tried := c.tryBvc2BucketDL4(ctx, "7704571331030830105"); tried {
+		t.Fatal("stale generation bucket must not fetch")
 	}
 }

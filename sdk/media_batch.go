@@ -30,7 +30,9 @@ const (
 	// 旧模型直到余量线），不在切集瞬间才发现地址已死。
 	playbackModelRenewWindow = 5 * time.Minute
 	// playbackModelDefaultTTL 是模型未带 ExpiresAt 时的缓存时长。
-	playbackModelDefaultTTL = 10 * time.Minute
+	// 官方引擎层 VideoModelCache 无模型有效期时 3600s（深逆
+	// 实证），对齐到 1h：10min 会造成官方不会有的重取打身份。
+	playbackModelDefaultTTL = time.Hour
 	// playbackModelMaxTTL 封顶单份模型的缓存时长：地址有效期
 	// 再长也定期续期，避免长期复用同一批 CDN 地址。
 	playbackModelMaxTTL = 2 * time.Hour

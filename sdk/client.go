@@ -56,6 +56,11 @@ type Client struct {
 	// 内存冷却截止（毫秒）：冷却内详情/选集直走 multi_video_detail
 	// 兜底，不反复打被拒端点给身份加压。
 	videoDetailDownUntilMs atomic.Int64
+	// bvc2BucketUntilMs/Gen 记住本身份近期落入全 ByteVC2 编码桶
+	// （dl=4 救援成功才记）：有效期内取址直走 PLAYER dl=4 一发，
+	// 跳过串行空通道+bvc2 确认。代际不符（轮换/重置）即失效。
+	bvc2BucketUntilMs atomic.Int64
+	bvc2BucketGen     atomic.Uint64
 	// statePersistMu/Timer 防抖保存通道健康与本地判定。
 	statePersistMu    sync.Mutex
 	statePersistTimer *time.Timer
