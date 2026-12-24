@@ -138,7 +138,7 @@ func TestFullProbeChannelOrderTailAfterHead(t *testing.T) {
 		t.Fatalf("head order = %v, want 3 channels", head)
 	}
 	full := c.fullProbeChannelOrder(registrationCatalog)
-	want := []string{channelDocV5, channelPlayer, channelPlayerV1, channelTabMulti, channelMobileSparse,
+	want := []string{channelDocV5, channelPlayer, channelPlayerDL4, channelPlayerV1, channelTabMulti, channelMobileSparse,
 		channelLegacyPreload, channelMultiV2, channelMulti, channelTab,
 		channelLegacyDefault, channelLegacyDetail, channelVideoModelV5}
 	if len(full) != len(want) {

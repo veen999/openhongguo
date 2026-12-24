@@ -328,7 +328,7 @@ func TestProbeChannelOrderMatchesRealChainHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := c.probeChannelOrder(registrationLegacyCatalog)
-	want := []string{channelPlayer, channelPlayerV1, channelDocV5}
+	want := []string{channelPlayer, channelPlayerDL4, channelPlayerV1}
 	if len(got) != len(want) {
 		t.Fatalf("probe order = %v, want %v", got, want)
 	}

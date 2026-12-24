@@ -59,7 +59,18 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, opts Pla
 	// 现场重取。RefreshModel 强制绕过并替换。
 	if !opts.RefreshModel {
 		if cached := c.cachedPlaybackModel(episodeID); cached != nil {
-			return cached, playbackModelErr(cached)
+			// 密钥推导失败的缓存模型不当命中：入缓存后每次
+			// prepare 必败、重试/重置都不解（ep131 形态）。
+			// 淘汰后现场整链重取。
+			if cached.Protected {
+				if _, keyErr := ContentKey(cached); keyErr != nil {
+					c.evictPlaybackModel(episodeID)
+				} else {
+					return cached, playbackModelErr(cached)
+				}
+			} else {
+				return cached, playbackModelErr(cached)
+			}
 		}
 	} else {
 		c.evictPlaybackModel(episodeID)
@@ -99,6 +110,22 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, opts Pla
 				playback, err = altPB, altErr
 			}
 		}
+		// 短路补跑：首轮链在确认全 ByteVC2 后跳过了剩余通道
+		// （延迟优化，假设剩余大概率空发放）。快速路径与备用
+		// 身份都失败时，被跳过的通道可能是此刻唯一发放可播流
+		// 的（逐通道相位独立，multi 家族曾与 PLAYER 编码不同），
+		// 禁用短路补跑一遍完整链作最后兜底——只在全救援失败
+		// 时付出整链成本，成功路径零影响。ep131 实报形态：
+		// 操作失败重试，沙盒/盒身份 PLAYER bytevc1 正常，手机
+		// 身份救援全失败时无任何补试机会。
+		if playback == nil && bvc2Capture.wasShortCircuited() && ctx.Err() == nil {
+			if c.logger != nil {
+				c.logger.Printf("playback bvc2 short-circuit fallback full chain")
+			}
+			if fullPB, fullErr := c.resolvePlaybackOnce(withBvc2ShortCircuitDisabled(ctx), episodeID, opts); fullPB != nil && fullPB.HasPlayableStream() {
+				playback, err = fullPB, fullErr
+			}
+		}
 	}
 	if playback != nil && !playback.HasPlayableStream() {
 		// 兜底守卫：任何路径漏回的全 bvc2 模型都不当成功返回、
@@ -121,6 +148,10 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, opts Pla
 	// 置。frida 方式用的是服务方身份，其失败不归咎于本机身
 	// 份。投机取址失败不累计：预加载单遍全空不证明身份坏，
 	// 更不该触发手动重置提示。
+	// 取址最终失败：淘汰该集模型缓存（SDK 层）。失败期间并发
+	// 预取可能写入一份同集模型，下次重试若命中它等于没重试；
+	// 与 App 层 resultCache 失败失效配对，两层都不留坏模型。
+	c.evictPlaybackModel(episodeID)
 	if !opts.Speculative && c.signingMode() != SigningModeFrida {
 		if kind, definitive, counts := classifyIdentityFailure(err, identityPolicyPlayback); counts {
 			if c.noteIdentityFailure(ctx, kind, definitive) {
@@ -387,6 +418,14 @@ func (c *Client) resolvePlaybackChainOutcome(ctx context.Context, episodeID stri
 		channelPlayer: func() (*model.Playback, error) {
 			return c.resolvePlaybackViaPlayer(ctx, episodeID)
 		},
+		// dl4 flat video_model 常规靠前通道：紧跟 PLAYER dl=1。
+		// PLAYER 空发放/全 ByteVC2 时下一发即 dl=4（不同编码/
+		// 发放桶，ep131/147 手机身份 dl=1 空、dl=4 可发形态），
+		// 不再等整链走完才触发快速路径；成功永不首选（同 PLAYER
+		// 单次发放口径），空发放标 down 跳过常规位、整轮补试。
+		channelPlayerDL4: func() (*model.Playback, error) {
+			return c.resolvePlaybackViaPlayerLevel(ctx, episodeID, 4)
+		},
 		channelMultiV2: func() (*model.Playback, error) {
 			if pbErr != nil {
 				return nil, nil
@@ -459,6 +498,7 @@ func (c *Client) resolvePlaybackChainOutcome(ctx context.Context, episodeID stri
 		return playback, err, false
 	}
 	if shortCircuited {
+		markBvc2ShortCircuited(ctx)
 		if c.logger != nil {
 			c.logger.Printf("playback bvc2 short-circuit channel=%s skipped=%d",
 				state.lastAttempted, len(chain)-len(state.attempted))
@@ -501,7 +541,21 @@ type playbackChainState struct {
 // 异身份、算法检测与备用身份隔离链保持整链语义。
 func (c *Client) bvc2ShortCircuitEnabled(ctx context.Context, mode int32) bool {
 	return c.signingMode() == SigningModeLocal && mode != SigningModeFrida &&
-		!isProbeFast(ctx) && probeProfile(ctx) == nil
+		!isProbeFast(ctx) && probeProfile(ctx) == nil &&
+		!bvc2ShortCircuitDisabled(ctx)
+}
+
+type bvc2ShortCircuitDisabledKey struct{}
+
+// withBvc2ShortCircuitDisabled 标记补跑轮：确认全 ByteVC2
+// 也不停链，被短路跳过的通道逐个补试。
+func withBvc2ShortCircuitDisabled(ctx context.Context) context.Context {
+	return context.WithValue(ctx, bvc2ShortCircuitDisabledKey{}, true)
+}
+
+func bvc2ShortCircuitDisabled(ctx context.Context) bool {
+	disabled, _ := ctx.Value(bvc2ShortCircuitDisabledKey{}).(bool)
+	return disabled
 }
 
 // runPlaybackChainAttempts 执行一轮取址链：计划内通道 →
@@ -608,9 +662,9 @@ func catalogShapeRegistration(registration string) bool {
 func resolveChainOrder(registration, preferred, preferredConfig, configPath string, forDownload bool) []string {
 	var order []string
 	if catalogShapeRegistration(registration) {
-		order = []string{channelPlayer, channelPlayerV1, channelDocV5, channelTabMulti, channelMobileSparse, channelLegacyPreload, channelMultiV2, channelMulti, channelTab, channelLegacyDefault, channelLegacyDetail, channelVideoModelV5}
+		order = []string{channelPlayer, channelPlayerDL4, channelPlayerV1, channelDocV5, channelTabMulti, channelMobileSparse, channelLegacyPreload, channelMultiV2, channelMulti, channelTab, channelLegacyDefault, channelLegacyDetail, channelVideoModelV5}
 	} else {
-		order = []string{channelVideoModelV5, channelPlayer, channelPlayerV1, channelDocV5, channelTabMulti, channelMobileSparse, channelLegacyPreload, channelMultiV2, channelMulti, channelTab, channelLegacyDefault, channelLegacyDetail}
+		order = []string{channelVideoModelV5, channelPlayer, channelPlayerDL4, channelPlayerV1, channelDocV5, channelTabMulti, channelMobileSparse, channelLegacyPreload, channelMultiV2, channelMulti, channelTab, channelLegacyDefault, channelLegacyDetail}
 	}
 	moveToFront := func(name string) {
 		for i, n := range order {
@@ -622,7 +676,7 @@ func resolveChainOrder(registration, preferred, preferredConfig, configPath stri
 	}
 	// PLAYER 单次发放永不首选（存量首选也不置前）；videoModelV5
 	// 画像不一致的目录身份同理。
-	preferredValid := preferred != "" && preferred != channelPlayer &&
+	preferredValid := preferred != "" && preferred != channelPlayer && preferred != channelPlayerDL4 &&
 		!(catalogShapeRegistration(registration) && preferred == channelVideoModelV5)
 	if preferredValid {
 		known := false
@@ -670,8 +724,9 @@ func (c *Client) attemptPlaybackChannel(ctx context.Context, name string, attemp
 // 链内模型被转 ErrNoPlayableStream 丢弃，快速路径第二路需要
 // 这个地址。只留最近一个带地址的模型。
 type bvc2Capture struct {
-	mu       sync.Mutex
-	fallback string
+	mu             sync.Mutex
+	fallback       string
+	shortCircuited bool
 }
 
 type bvc2CaptureKey struct{}
@@ -689,6 +744,27 @@ func captureBvc2Model(ctx context.Context, pb *model.Playback) {
 	capture.mu.Lock()
 	capture.fallback = pb.FallbackAPI
 	capture.mu.Unlock()
+}
+
+// markBvc2ShortCircuited 记录本轮链曾短路跳过剩余通道，
+// 供救援全失败后决定是否补跑完整链。
+func markBvc2ShortCircuited(ctx context.Context) {
+	capture, _ := ctx.Value(bvc2CaptureKey{}).(*bvc2Capture)
+	if capture == nil {
+		return
+	}
+	capture.mu.Lock()
+	capture.shortCircuited = true
+	capture.mu.Unlock()
+}
+
+func (capture *bvc2Capture) wasShortCircuited() bool {
+	if capture == nil {
+		return false
+	}
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	return capture.shortCircuited
 }
 
 func (capture *bvc2Capture) fallbackAPI() string {
@@ -808,34 +884,70 @@ func runBvc2FastPath(ctx context.Context, capturedFallback string,
 	return nil, ErrNoPlayableStream
 }
 
-// resolvePlaybackViaFallbackAPI 用模型 fallback_api 改
-// codec_type=3 取 bytevc1 明文流：地址自带签名，只改编码
-// 声明参数（原样 codec_type=4 下发 bvc2，=3 下发 bytevc1，
-// 2026-12-23 ffprobe 实证 hvc1+AAC）。
+// fallbackCodecLadder 是 fallback_api 的编码梯队：
+// codec_type=1 明文 H265 → =3 ByteVC1 → 去掉 codec_type
+// 声明取 H264 默认梯队（原样 =4 下发 ByteVC2 无解码器）。
+// 逐级只在上一级无可播流时才打，任一可播即停。
+var fallbackCodecLadder = []string{"1", "3", ""}
+
+// runFallbackCodecLadder 按梯队逐级取 fallback 模型（可单测）。
+func runFallbackCodecLadder(ctx context.Context,
+	fetch func(ctx context.Context, codecType string) (*model.Playback, error),
+) (*model.Playback, error) {
+	var lastErr error
+	for _, codecType := range fallbackCodecLadder {
+		if ctx.Err() != nil {
+			break
+		}
+		pb, err := fetch(ctx, codecType)
+		if pb != nil && pb.HasPlayableStream() {
+			return pb, err
+		}
+		if err != nil {
+			lastErr = err
+		}
+	}
+	if lastErr != nil && !errors.Is(lastErr, ErrDRMProtected) {
+		return nil, lastErr
+	}
+	return nil, ErrNoPlayableStream
+}
+
+// resolvePlaybackViaFallbackAPI 用模型 fallback_api 按编码
+// 梯队 1→3→h264 取可播流：地址自带签名，只改编码声明
+// 参数（=1 明文 h265、=3 bytevc1，2026-12-23 ffprobe
+// 实证 hvc1+AAC；去声明走 h264 默认梯队兜底）。
 func (c *Client) resolvePlaybackViaFallbackAPI(ctx context.Context, episodeID, fallbackAPI string) (*model.Playback, error) {
-	u, err := url.Parse(strings.TrimSpace(fallbackAPI))
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+	base, err := url.Parse(strings.TrimSpace(fallbackAPI))
+	if err != nil || (base.Scheme != "https" && base.Scheme != "http") || base.Host == "" {
 		return nil, ErrNoPlayableStream
 	}
-	q := u.Query()
-	q.Set("codec_type", "3")
-	u.RawQuery = q.Encode()
-	h := map[string]string{
-		"User-Agent": protocol.PlaybackUserAgent(c.deviceOf(nil)),
-		"Accept":     "application/json",
-	}
-	raw, _, err := c.doRaw(ctx, "GET", u.String(), h, nil)
-	if err != nil {
-		return nil, err
-	}
-	playback, err := protocol.ParseFallbackPlayback(raw, episodeID)
-	if err != nil {
-		return nil, err
-	}
-	if playback.Protected {
-		return playback, ErrDRMProtected
-	}
-	return playback, nil
+	return runFallbackCodecLadder(ctx, func(fetchCtx context.Context, codecType string) (*model.Playback, error) {
+		u := *base
+		q := u.Query()
+		if codecType == "" {
+			q.Del("codec_type")
+		} else {
+			q.Set("codec_type", codecType)
+		}
+		u.RawQuery = q.Encode()
+		h := map[string]string{
+			"User-Agent": protocol.PlaybackUserAgent(c.deviceOf(nil)),
+			"Accept":     "application/json",
+		}
+		raw, _, err := c.doRaw(fetchCtx, "GET", u.String(), h, nil)
+		if err != nil {
+			return nil, err
+		}
+		playback, err := protocol.ParseFallbackPlayback(raw, episodeID)
+		if err != nil {
+			return nil, err
+		}
+		if playback.Protected {
+			return playback, ErrDRMProtected
+		}
+		return playback, nil
+	})
 }
 
 // tryPlaybackChannel 是 attemptPlaybackChannel 的健康计划版：通道在

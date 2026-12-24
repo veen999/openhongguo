@@ -57,6 +57,12 @@ func (c *Client) resolveViaPlaybackAlt(ctx context.Context, episodeID string, op
 		if pb != nil && pb.HasPlayableStream() {
 			return pb, err
 		}
+		// 备用身份也落入全 ByteVC2 桶时，dl=4 同样能翻桶
+		// （编码开关与身份无关，探针实证 dl=4 翻 bytevc1）：
+		// 换新候选注册前先在现备用身份上试一发，省注册预算。
+		if pb, err := c.resolvePlaybackViaPlayerLevel(altCtx, episodeID, 4); pb != nil && pb.HasPlayableStream() {
+			return pb, err
+		}
 		return nil, err
 	}
 

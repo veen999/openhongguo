@@ -41,6 +41,7 @@ const (
 	channelPlayerV1      = "playerv1"
 	channelTabMulti      = "tabmulti"
 	channelPlayer        = "player"
+	channelPlayerDL4     = "playerdl4"
 	channelMultiV2       = "multiv2"
 	channelMulti         = "multi"
 	channelTab           = "tab"
@@ -54,7 +55,7 @@ const (
 // resolveChannelOrder 是单集取址链里通道的经典顺序（健康计划的基准
 // 序与全 down 时的回退序）。
 var resolveChannelOrder = []string{
-	channelDocV5, channelVideoModelV5, channelPlayerV1, channelTabMulti, channelPlayer, channelMobileSparse,
+	channelDocV5, channelVideoModelV5, channelPlayerV1, channelTabMulti, channelPlayer, channelPlayerDL4, channelMobileSparse,
 	channelLegacyPreload, channelMultiV2, channelMulti, channelTab, channelLegacyDefault, channelLegacyDetail,
 }
 
@@ -107,9 +108,9 @@ func (h *channelHealth) recordSuccess(name string, now time.Time, configPath str
 	st.lastSuccess = now
 	st.downUntil = time.Time{}
 	st.consecEmpty = 0
-	if name == channelPlayer {
+	if name == channelPlayer || name == channelPlayerDL4 {
 		// 存量首选若是 PLAYER（旧版本记录）一并撤销。
-		if h.preferred == channelPlayer {
+		if h.preferred == channelPlayer || h.preferred == channelPlayerDL4 {
 			h.preferred = ""
 			h.preferredConfig = ""
 		}
@@ -172,7 +173,7 @@ func (h *channelHealth) reset() {
 func (h *channelHealth) restore(preferred, preferredConfig string, states map[string]ChannelHealthState) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if preferred == channelPlayer {
+	if preferred == channelPlayer || preferred == channelPlayerDL4 {
 		preferred, preferredConfig = "", ""
 	}
 	h.preferred = preferred
@@ -213,7 +214,7 @@ func (h *channelHealth) snapshot(now time.Time) (string, string, map[string]Chan
 // expirePreferredLocked 在首选超过 preferredTTL（或无成功记录）
 // 时清除首选。调用方须持 mu。
 func (h *channelHealth) expirePreferredLocked(now time.Time) {
-	if h.preferred == channelPlayer {
+	if h.preferred == channelPlayer || h.preferred == channelPlayerDL4 {
 		// PLAYER 单次发放永不首选（任何来源的存量一律撤销）。
 		h.preferred = ""
 		h.preferredConfig = ""

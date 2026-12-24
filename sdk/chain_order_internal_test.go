@@ -12,7 +12,7 @@ import (
 // TestResolveChainOrderCatalogShape 无首选无配置：目录形状一致
 // 通道置前、videoModelV5 殿后；存量首选 v5 不置前。
 func TestResolveChainOrderCatalogShape(t *testing.T) {
-	want := []string{channelPlayer, channelPlayerV1, channelDocV5, channelTabMulti, channelMobileSparse, channelLegacyPreload, channelMultiV2, channelMulti, channelTab, channelLegacyDefault, channelLegacyDetail, channelVideoModelV5}
+	want := []string{channelPlayer, channelPlayerDL4, channelPlayerV1, channelDocV5, channelTabMulti, channelMobileSparse, channelLegacyPreload, channelMultiV2, channelMulti, channelTab, channelLegacyDefault, channelLegacyDetail, channelVideoModelV5}
 	assertOrder(t, resolveChainOrder(registrationCatalog, "", "", "", false), want)
 	assertOrder(t, resolveChainOrder(registrationLegacyCatalog, channelVideoModelV5, "", "", false), want)
 }

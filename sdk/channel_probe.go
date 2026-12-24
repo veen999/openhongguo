@@ -67,6 +67,8 @@ func (c *Client) probeOneChannelPlayback(ctx context.Context, p *DeviceProfile, 
 		pb, err = c.resolvePlaybackViaMobileV5(ctx, p, episodeID)
 	case channelPlayer:
 		pb, err = c.resolvePlaybackViaPlayer(ctx, episodeID)
+	case channelPlayerDL4:
+		pb, err = c.resolvePlaybackViaPlayerLevel(ctx, episodeID, 4)
 	case channelTab:
 		pb, err = c.resolvePlaybackViaTab(ctx, episodeID)
 	case channelMobileSparse:

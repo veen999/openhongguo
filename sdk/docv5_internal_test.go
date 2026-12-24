@@ -14,7 +14,7 @@ import (
 // 动态链序：首选最前；无首选 AB 定链首（V1=multi，
 // dr_scene=docV5）；无配置形状序 player 首；下载同序。
 func TestDocV5ChainOrder(t *testing.T) {
-	want := []string{channelPlayer, channelPlayerV1, channelDocV5, channelTabMulti, channelMobileSparse, channelLegacyPreload, channelMultiV2, channelMulti, channelTab, channelLegacyDefault, channelLegacyDetail, channelVideoModelV5}
+	want := []string{channelPlayer, channelPlayerDL4, channelPlayerV1, channelDocV5, channelTabMulti, channelMobileSparse, channelLegacyPreload, channelMultiV2, channelMulti, channelTab, channelLegacyDefault, channelLegacyDetail, channelVideoModelV5}
 	assertOrder(t, resolveChainOrder(registrationCatalog, "", "", "", false), want)
 	if got := resolveChainOrder(registrationCatalog, channelTabMulti, "V1", "V1", false); got[0] != channelTabMulti {
 		t.Fatalf("preferred order = %v, want tabmulti frontmost", got)

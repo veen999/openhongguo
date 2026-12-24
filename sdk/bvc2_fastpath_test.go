@@ -246,3 +246,69 @@ func TestBvc2BucketGate(t *testing.T) {
 		t.Fatal("stale generation bucket must not fetch")
 	}
 }
+
+// 短路补跑门控：禁用标记后不再短路（被跳过通道补试）；
+// 短路标记经 capture 传递，供救援全失败后决定补跑。
+func TestBvc2ShortCircuitFallbackGate(t *testing.T) {
+	c := &Client{}
+	c.SetSigningMode("local")
+	if c.bvc2ShortCircuitEnabled(withBvc2ShortCircuitDisabled(context.Background()), SigningModeLocal) {
+		t.Fatal("fallback round must not short-circuit")
+	}
+	ctx, capture := withBvc2Capture(context.Background())
+	if capture.wasShortCircuited() {
+		t.Fatal("fresh capture must not report short-circuit")
+	}
+	markBvc2ShortCircuited(ctx)
+	if !capture.wasShortCircuited() {
+		t.Fatal("marked capture must report short-circuit")
+	}
+	var nilCapture *bvc2Capture
+	if nilCapture.wasShortCircuited() {
+		t.Fatal("nil capture must not report short-circuit")
+	}
+}
+
+// dl4 flat video_model 是常规靠前通道：紧跟 PLAYER，
+// PLAYER 空发放下一发即 dl=4；永不成为首选。
+func TestPlayerDL4EarlyChannel(t *testing.T) {
+	order := resolveChainOrder(registrationCatalog, "", "", "V1", false)
+	idx := map[string]int{}
+	for i, n := range order {
+		idx[n] = i
+	}
+	if idx[channelPlayerDL4] != idx[channelPlayer]+1 {
+		t.Fatalf("order=%v", order)
+	}
+	h := &channelHealth{}
+	h.recordSuccess(channelPlayerDL4, time.Now(), "V1")
+	if pref, _ := h.preferredChannel(time.Now()); pref != "" {
+		t.Fatalf("dl4 preferred=%q", pref)
+	}
+}
+
+// fallback 编码梯队 1→3→h264：逐级失败才下一级，可播即停。
+func TestFallbackCodecLadder(t *testing.T) {
+	var tried []string
+	pb, err := runFallbackCodecLadder(context.Background(),
+		func(_ context.Context, codecType string) (*model.Playback, error) {
+			tried = append(tried, codecType)
+			if codecType == "" {
+				return bytevc1Playback(), nil
+			}
+			return nil, ErrAnonymousLimited
+		})
+	if pb == nil || err != nil || len(tried) != 3 ||
+		tried[0] != "1" || tried[1] != "3" || tried[2] != "" {
+		t.Fatalf("pb=%v err=%v tried=%v", pb, err, tried)
+	}
+	tried = nil
+	pb, _ = runFallbackCodecLadder(context.Background(),
+		func(_ context.Context, codecType string) (*model.Playback, error) {
+			tried = append(tried, codecType)
+			return bytevc1Playback(), nil
+		})
+	if pb == nil || len(tried) != 1 || tried[0] != "1" {
+		t.Fatalf("pb=%v tried=%v", pb, tried)
+	}
+}
