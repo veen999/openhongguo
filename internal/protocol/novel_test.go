@@ -59,3 +59,32 @@ func TestParseRegisterKeyKMSAndDegrade(t *testing.T) {
 		t.Fatal("500002 must error")
 	}
 }
+
+func TestParseBookAdaptations(t *testing.T) {
+	empty, err := ParseBookAdaptations([]byte(`{"code":0,"data":{"show":false}}`))
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("show=false: %v %v", empty, err)
+	}
+	raw := []byte(`{"code":0,"data":{"has_more":false,"more_genre_panel_title":"","cell_data":[` +
+		`{"show_type":376,"cell_name":"关联作品","video_data":[` +
+		`{"series_id":"7704196570912132120","title":"序列：吃神者3D版","cover":"https://x/c.heic","content_type":1004,"episode_cnt":114,"score":"8.3","play_cnt":310912,"vertical":false},` +
+		`{"series_id":"7704196570912132120","title":"dup","content_type":1004},` +
+		`{"series_id":"111","title":"虚拍","content_type":1002,"episode_cnt":10},` +
+		`{"series_id":"222","title":"真人版","content_type":1,"episode_cnt":80,"score":8.1,"video_detail":{"series_cover":"https://x/d.heic"}}` +
+		`],"book_data":[{"book_id":"333","book_name":"有声版"}]},` +
+		`{"show_type":506,"video_data":[{"series_id":"999","title":"猜你喜欢"}]}]}}`)
+	out, err := ParseBookAdaptations(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 2 {
+		t.Fatalf("want 2 adaptations, got %+v", out)
+	}
+	if out[0].SeriesID != "7704196570912132120" || out[0].ContentType != 1004 ||
+		out[0].EpisodeCount != 114 || out[0].Score != "8.3" || out[0].PlayCount != 310912 {
+		t.Fatalf("first: %+v", out[0])
+	}
+	if out[1].Cover != "https://x/d.heic" || out[1].Score != "8.1" {
+		t.Fatalf("second cover/score fallback: %+v", out[1])
+	}
+}

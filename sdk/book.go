@@ -67,6 +67,43 @@ func (c *Client) BookDetail(ctx context.Context, bookID string) (*model.BookDeta
 	})
 }
 
+// BookAdaptations 加载一本小说的改编短剧/漫剧列表（阅读器
+// 「更多改编」）：GET /reading/reader/book/recommend_data_plan/v1/
+// ?book_id=…&source=5，取 show_type=376「关联作品」格的
+// video_data。2026-12-25 匿名实测：《序列：吃神者》
+// （7346057588347259929）回 12 部漫剧（封面/集数/评分齐全），
+// 同书 related_video/v1/ 恒空、书籍详情无改编字段——本端点是
+// 现行官方路径（BookDetailRepository.requestAdaptIp 同源，
+// source=reader 即 5）。无改编时服务端回 data.show=false，
+// 本方法返回空列表而非错误，调用方据此显示空态。
+func (c *Client) BookAdaptations(ctx context.Context, bookID string) ([]model.BookAdaptation, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) ([]model.BookAdaptation, error) {
+		if !validID(bookID) {
+			return nil, fmt.Errorf("invalid book ID")
+		}
+		start := c.clock()
+		p, err := c.ensureSearchGuest(ctx)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := c.novelGET(ctx, p, protocol.PathBookRecommendDataPlan, [][2]string{
+			{"book_id", bookID},
+			{"source", "5"},
+		})
+		if err != nil {
+			c.novelLogf("book_adaptations book=%s err=%v cost_ms=%d", bookID, err, c.clock().Sub(start).Milliseconds())
+			return nil, err
+		}
+		out, err := protocol.ParseBookAdaptations(raw)
+		if err != nil {
+			c.novelLogf("book_adaptations book=%s err=%v cost_ms=%d", bookID, err, c.clock().Sub(start).Milliseconds())
+			return nil, err
+		}
+		c.novelLogf("book_adaptations book=%s n=%d cost_ms=%d", bookID, len(out), c.clock().Sub(start).Milliseconds())
+		return out, nil
+	})
+}
+
 // BookDirectoryOptions 是目录增量校验参数：填上次落盘的三个 md5
 // （BookDirectory 的 BookInfoMD5/CatalogMD5/ItemListMD5），命中的段
 // 服务端不再下发（见 model.BookDirectory）。全空 = 全量拉取。

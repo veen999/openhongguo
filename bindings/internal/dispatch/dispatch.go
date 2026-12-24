@@ -435,6 +435,9 @@ var methods = map[string]method{
 	"bookDetail": oneString(func(ctx context.Context, c *sdk.Client, id string) (any, error) {
 		return c.BookDetail(ctx, id)
 	}),
+	"bookAdaptations": oneString(func(ctx context.Context, c *sdk.Client, id string) (any, error) {
+		return c.BookAdaptations(ctx, id)
+	}),
 	"bookDirectory": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
 		var bookID string
 		var o sdk.BookDirectoryOptions

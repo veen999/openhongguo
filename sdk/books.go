@@ -97,8 +97,9 @@ func (c *Client) CategoryLanding(ctx context.Context, categoryID string, opts La
 // 空 data（两台身份 × v1/v2 × 双 host × 附加参数全形态皆空，
 // book_id 是唯一正确参数名——novel_book_id 会被 PARAM_INVALID
 // 拒绝）；小说自身的详情响应也不带任何改编字段。产品路径走
-// RelatedWorks 的 plan 接口（2026-12-07 起），本方法保留作
-// 端点直读（端点将来放数据时优先命中）。列表为空是正常结果
+// RelatedWorks 的 plan 接口（2026-12-07 起）；小说→改编的现行
+// 产品路径是 BookAdaptations（recommend_data_plan source=5，
+// 2026-12-25 实测有数），本方法保留作端点直读。列表为空是正常结果
 // 而非错误。
 func (c *Client) RelatedVideo(ctx context.Context, bookID string) ([]model.RelatedVideo, error) {
 	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) ([]model.RelatedVideo, error) {

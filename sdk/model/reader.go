@@ -221,6 +221,23 @@ type RelatedVideo struct {
 	SubTitle       string `json:"sub_title,omitempty"`
 }
 
+// BookAdaptation 是一本小说的一部改编作品（阅读器「更多改编」
+// recommend_data_plan source=5 的 show_type=376「关联作品」格
+// video_data 一条）：SeriesID 可直接进短剧详情；ContentType 是
+// 上游 content_type（1004=漫剧、1/7=短剧，见 ContentType 枚举）；
+// Score 是服务端评分原文（如 "8.3"，官方面板作推荐值展示）；
+// PlayCount 是 play_cnt；EpisodeCount 为 0 表示预约/未上线壳。
+type BookAdaptation struct {
+	SeriesID     string `json:"series_id"`
+	Title        string `json:"title"`
+	Cover        string `json:"cover,omitempty"`
+	ContentType  int    `json:"content_type"`
+	EpisodeCount int    `json:"episode_count"`
+	Score        string `json:"score,omitempty"`
+	PlayCount    int64  `json:"play_count,omitempty"`
+	Vertical     bool   `json:"vertical"`
+}
+
 // RelatedWork 是 plan 接口 show_type=547 格里的一部相关作品：
 // SeriesID 可直接进短剧详情；TagText 是服务端原样下发的角标
 // 文案（tag_info.text：家族季为「第N季」，跨改编为「同IP」）；

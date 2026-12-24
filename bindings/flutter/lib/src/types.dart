@@ -45,6 +45,58 @@ class Album {
       };
 }
 
+/// BookAdaptation 是一本小说的一部改编作品（阅读器「更多改编」
+/// recommend_data_plan source=5 的 show_type=376「关联作品」格
+/// video_data 一条）：SeriesID 可直接进短剧详情；ContentType 是
+/// 上游 content_type（1004=漫剧、1/7=短剧，见 ContentType 枚举）；
+/// Score 是服务端评分原文（如 "8.3"，官方面板作推荐值展示）；
+/// PlayCount 是 play_cnt；EpisodeCount 为 0 表示预约/未上线壳。
+class BookAdaptation {
+  final String seriesId;
+  final String title;
+  final String cover;
+  final int contentType;
+  final int episodeCount;
+  final String score;
+  final int playCount;
+  final bool vertical;
+
+  const BookAdaptation({
+    this.seriesId = '',
+    this.title = '',
+    this.cover = '',
+    this.contentType = 0,
+    this.episodeCount = 0,
+    this.score = '',
+    this.playCount = 0,
+    this.vertical = false,
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory BookAdaptation.fromJson(Map<String, dynamic> j) => BookAdaptation(
+        seriesId: _asString(j['series_id']),
+        title: _asString(j['title']),
+        cover: _asString(j['cover']),
+        contentType: _asInt(j['content_type']),
+        episodeCount: _asInt(j['episode_count']),
+        score: _asString(j['score']),
+        playCount: _asInt(j['play_count']),
+        vertical: _asBool(j['vertical']),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'series_id': seriesId,
+        'title': title,
+        'cover': cover,
+        'content_type': contentType,
+        'episode_count': episodeCount,
+        'score': score,
+        'play_count': playCount,
+        'vertical': vertical,
+      };
+}
+
 /// BookDetail 是一本小说的详情本体（bookapi/detail/v1/，2026-12-23
 /// 匿名实测 code=0；目录 all_items 的 book_info 同形）。
 /// TotalPrice / IsPubPay 只是展示元数据：匿名正文全通实测已证它们

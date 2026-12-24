@@ -495,6 +495,10 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
     suspend fun bookDetail(bookId: String): BookDetail =
         BookDetail.fromJson(call("bookDetail", bookId).asObject())
 
+    /** 一本小说的改编短剧/漫剧列表（阅读器「更多改编」）；无改编时返回空列表。 */
+    suspend fun bookAdaptations(bookId: String): List<BookAdaptation> =
+        call("bookAdaptations", bookId).asList { BookAdaptation.fromJson(it.asObject()) }
+
     /** 整本章节目录；options 带上次落盘 md5 时命中的段不再下发（hit 标记为真、列表为空，保留本地快照）。 */
     suspend fun bookDirectory(bookId: String, options: BookDirectoryOptions = BookDirectoryOptions()): BookDirectory =
         BookDirectory.fromJson(call("bookDirectory", bookId, options.toJson()).asObject())

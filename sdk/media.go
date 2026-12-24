@@ -93,20 +93,45 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, opts Pla
 			return pb, err
 		}
 	}
+	// 近期救援成功路径直达（10 分钟、同身份代际）：主身份
+	// 空发放通常连续多集，下载批量/连播逐集重跑整链+救援
+	// 既慢又加压。直达失败清记落回完整编排，同请求救援
+	// 阶段不再重复该路径。投机/检测不直达。
+	prefAltTried, prefFridaTried := false, false
+	if !opts.Speculative && probeProfile(ctx) == nil && !isProbeFast(ctx) {
+		prefPB, prefErr, prefStage := c.tryRescuePreference(ctx, episodeID, opts)
+		prefAltTried = prefStage == "alt-identity"
+		prefFridaTried = prefStage == "frida"
+		if prefPB != nil {
+			if opts.RefreshModel && c.identityGenCurrent(ctx) {
+				c.storePlaybackModel(episodeID, prefPB)
+			}
+			c.noteIdentitySuccess(ctx, "playback_empty", "device_rejected")
+			return prefPB, prefErr
+		}
+	}
 	playback, err := c.resolvePlaybackOnce(ctx, episodeID, opts)
+	// 救援阶段去重标记：同一路径本请求只打一次。本地锚点
+	// 非全 ByteVC2 时主链已含 unidbg 同身份兜底；全 ByteVC2
+	// 时主链故意跳过 unidbg（同身份编码桶不变），但 unidbg
+	// 链现含 playerdl4 常规通道，救援阶段补试仍有机会。
+	// unidbg 锚点主链即 unidbg；frida 锚点主链含 frida+本地。
+	altTried := prefAltTried
+	unidbgTried := c.signingMode() == SigningModeUnidbg ||
+		(c.signingMode() == SigningModeLocal && !errors.Is(err, ErrNoPlayableStream))
 	// 全 ByteVC2 快速路径（2026-12-23 深挖实测）：同主身份
 	// PLAYER device_level=4 一发翻 bytevc1（0.31–0.58s）→
 	// 仍失败用模型 fallback_api 改 codec_type=3 取 bytevc1
 	// 明文 → 最后才备用身份救援（5s+，见 playback_alt.go）。
 	// 同身份无注册成本，投机预加载同样触发，切集不等待；
-	// 备用身份仍只限前台。用户选 frida 时服务身份已是异
-	// 身份，不叠加本地快速路径/备用身份。
+	// 备用身份仍只限前台。
 	if playback == nil && errors.Is(err, ErrNoPlayableStream) &&
 		c.signingMode() == SigningModeLocal {
 		if fastPB, fastErr := c.resolveBvc2FastPath(ctx, episodeID, bvc2Capture.fallbackAPI()); fastPB != nil {
 			playback, err = fastPB, fastErr
 		} else if !opts.Speculative {
-			if altPB, altErr := c.resolveViaPlaybackAlt(ctx, episodeID, opts); altPB != nil {
+			altTried = true
+			if altPB, altErr := c.resolveViaPlaybackAlt(ctx, episodeID, opts, err); altPB != nil {
 				playback, err = altPB, altErr
 			}
 		}
@@ -125,6 +150,44 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, opts Pla
 			if fullPB, fullErr := c.resolvePlaybackOnce(withBvc2ShortCircuitDisabled(ctx), episodeID, opts); fullPB != nil && fullPB.HasPlayableStream() {
 				playback, err = fullPB, fullErr
 			}
+		}
+	}
+	// 前台通用救援（ep131/147 手机实报）：旧编排空发放只在
+	// 主身份轮换一次 + 同身份 unidbg 重签，手机出口把两台
+	// 身份都判空时到此为止；备用身份只救全 ByteVC2、frida
+	// 异身份从不自动补。现主链完整失败后按序补试未试过的
+	// alt → unidbg → frida（见 playback_rescue.go），播放与
+	// 下载（ForDownload 非投机）同口径；投机预加载永不进
+	// 救援，用户真正播放/下载时再救。检测隔离链不进救援，
+	// 检测结论必须只反映被测方式本身。
+	if playback == nil && !opts.Speculative && probeProfile(ctx) == nil &&
+		!isProbeFast(ctx) && ctx.Err() == nil && playbackRescueEligible(err) {
+		stages := c.playbackRescueStages(ctx, episodeID, opts, err, altTried, unidbgTried, prefFridaTried)
+		if len(stages) > 0 {
+			if c.logger != nil {
+				c.logger.Printf("playback rescue start episode=%s anchor=%s cause=%s stages=%d",
+					episodeID, signingModeName(c.signingMode()), playbackErrorKind(err), len(stages))
+			}
+			playback, err = c.runPlaybackRescueStages(ctx, episodeID, err, stages)
+		}
+	}
+	// 远程锚点全 ByteVC2 的 fallback 梯队：快速路径只挂本地
+	// 锚点（dl=4 同身份本地签名），unidbg/frida 锚点整链
+	// 拿到全 bvc2 模型后只剩 ErrNoPlayableStream，模型自带
+	// 的 fallback_api 从没被打过——ep131/147 远程两算法都
+	// 「操作失败」正是这个形态（hongguoTV 无可播档即走
+	// fallback 梯队，不分锚点）。本地锚点已在快速路径打过
+	// 梯队，不重复。投机/检测不进。
+	if playback == nil && errors.Is(err, ErrNoPlayableStream) &&
+		c.signingMode() != SigningModeLocal && !opts.Speculative &&
+		probeProfile(ctx) == nil && !isProbeFast(ctx) && ctx.Err() == nil &&
+		bvc2Capture.fallbackAPI() != "" {
+		if c.logger != nil {
+			c.logger.Printf("playback remote-anchor bvc2 fallback ladder episode=%s anchor=%s",
+				episodeID, signingModeName(c.signingMode()))
+		}
+		if fbPB, fbErr := c.resolvePlaybackViaFallbackAPI(ctx, episodeID, bvc2Capture.fallbackAPI()); fbPB != nil && fbPB.HasPlayableStream() {
+			playback, err = fbPB, fbErr
 		}
 	}
 	if playback != nil && !playback.HasPlayableStream() {
@@ -327,6 +390,16 @@ func (c *Client) resolvePlaybackOnce(ctx context.Context, episodeID string, opts
 	if errors.Is(localErr, ErrNoPlayableStream) || errors.Is(err, ErrNoPlayableStream) {
 		return nil, ErrNoPlayableStream
 	}
+	// 空发放信号次优先：本地整链空发放、unidbg 却传输失败时，
+	// 旧收口报传输错误，备用身份救援与身份异常计数都把空发放
+	// 丢了（ep131 手机形态之一）。任一侧确认空发放就以空
+	// 发放收口，救援阶段据此走 alt → frida。
+	if isEmptyIssuanceError(localErr) {
+		return nil, localErr
+	}
+	if isEmptyIssuanceError(err) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -483,8 +556,9 @@ func (c *Client) resolvePlaybackChainOutcome(ctx context.Context, episodeID stri
 			case err != nil && !isEmptyIssuanceError(err):
 				result = "error"
 			}
-			c.logger.Printf("playback chain channel=%s result=%s cost_ms=%d",
-				a.name, result, c.clock().Sub(start).Milliseconds())
+			c.logger.Printf("playback chain episode=%s mode=%s channel=%s result=%s kind=%s cost_ms=%d err=%q",
+				episodeID, signingModeName(mode), a.name, result, playbackErrorKind(err),
+				c.clock().Sub(start).Milliseconds(), safePlaybackErrorForLog(err))
 		}
 		return playback, err
 	}
@@ -885,21 +959,32 @@ func runBvc2FastPath(ctx context.Context, capturedFallback string,
 }
 
 // fallbackCodecLadder 是 fallback_api 的编码梯队：
-// codec_type=1 明文 H265 → =3 ByteVC1 → 去掉 codec_type
-// 声明取 H264 默认梯队（原样 =4 下发 ByteVC2 无解码器）。
+// codec_type=1 明文 H265 → =3 ByteVC1 → =0+force_codec=h264
+// （原样 =4 下发 ByteVC2 无解码器；只删 codec_type 声明时
+// 服务端仍按原编码桶下发，显式 force 才是真换梯队——
+// hongguoTV 同口径，ep131/147 远程两算法全灭后补齐）。
 // 逐级只在上一级无可播流时才打，任一可播即停。
-var fallbackCodecLadder = []string{"1", "3", ""}
+type fallbackCodecStep struct {
+	codecType  string
+	forceCodec string
+}
+
+var fallbackCodecLadder = []fallbackCodecStep{
+	{codecType: "1"},
+	{codecType: "3"},
+	{codecType: "0", forceCodec: "h264"},
+}
 
 // runFallbackCodecLadder 按梯队逐级取 fallback 模型（可单测）。
 func runFallbackCodecLadder(ctx context.Context,
-	fetch func(ctx context.Context, codecType string) (*model.Playback, error),
+	fetch func(ctx context.Context, step fallbackCodecStep) (*model.Playback, error),
 ) (*model.Playback, error) {
 	var lastErr error
-	for _, codecType := range fallbackCodecLadder {
+	for _, step := range fallbackCodecLadder {
 		if ctx.Err() != nil {
 			break
 		}
-		pb, err := fetch(ctx, codecType)
+		pb, err := fetch(ctx, step)
 		if pb != nil && pb.HasPlayableStream() {
 			return pb, err
 		}
@@ -922,13 +1007,14 @@ func (c *Client) resolvePlaybackViaFallbackAPI(ctx context.Context, episodeID, f
 	if err != nil || (base.Scheme != "https" && base.Scheme != "http") || base.Host == "" {
 		return nil, ErrNoPlayableStream
 	}
-	return runFallbackCodecLadder(ctx, func(fetchCtx context.Context, codecType string) (*model.Playback, error) {
+	return runFallbackCodecLadder(ctx, func(fetchCtx context.Context, step fallbackCodecStep) (*model.Playback, error) {
 		u := *base
 		q := u.Query()
-		if codecType == "" {
-			q.Del("codec_type")
+		q.Set("codec_type", step.codecType)
+		if step.forceCodec != "" {
+			q.Set("force_codec", step.forceCodec)
 		} else {
-			q.Set("codec_type", codecType)
+			q.Del("force_codec")
 		}
 		u.RawQuery = q.Encode()
 		h := map[string]string{

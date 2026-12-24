@@ -174,21 +174,22 @@ func TestAutoRotationCapPerRequest(t *testing.T) {
 	if err == nil {
 		t.Fatal("want honest failure after cap")
 	}
-	if s.registers != 1+maxRotationsPerRequest {
-		t.Fatalf("registers = %d, want %d (initial + cap)", s.registers, 1+maxRotationsPerRequest)
+	if s.registers != 1+maxRotationsPerRequest+1 {
+		t.Fatalf("registers = %d, want %d (initial + rotation cap + one alt candidate)", s.registers, 1+maxRotationsPerRequest+1)
 	}
 }
 
 func TestAutoRotationExplicitErrorNoRotate(t *testing.T) {
-	// 明确错误（500）不轮换：换身份救不了。
+	// 明确错误（500）不轮换主身份；前台救援只补注册 1 台
+	// 备用候选（异身份一试，小时账本封顶），主身份不动。
 	s := &rotationServer{explicit: true}
 	client := rotationClient(t, s, nil)
 	_, err := client.ResolvePlayback(context.Background(), "7100000000000201", PlaybackOptions{})
 	if err == nil {
 		t.Fatal("want error")
 	}
-	if s.registers != 1 {
-		t.Fatalf("registers = %d, want 1 (no rotation on explicit error)", s.registers)
+	if s.registers != 2 {
+		t.Fatalf("registers = %d, want 2 (no main rotation, one alt candidate)", s.registers)
 	}
 }
 
@@ -250,8 +251,10 @@ func TestAutoRotationSuccessCooldownCappedInRequest(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Fatalf("resolve took %v, cooldown must not block in-request rotation beyond cap", elapsed)
 	}
-	if want := 2 + maxRotationsPerRequest; s.registers != want {
-		t.Fatalf("registers = %d, want %d (all-empty rotations capped)", s.registers, want)
+	// 主身份轮换仍封顶 maxRotationsPerRequest；其后空发放
+	// 救援再注册 1 台备用候选（playback_rescue.go），不连环。
+	if want := 2 + maxRotationsPerRequest + 1; s.registers != want {
+		t.Fatalf("registers = %d, want %d (rotation capped + one alt candidate)", s.registers, want)
 	}
 }
 

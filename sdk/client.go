@@ -61,6 +61,13 @@ type Client struct {
 	// 跳过串行空通道+bvc2 确认。代际不符（轮换/重置）即失效。
 	bvc2BucketUntilMs atomic.Int64
 	bvc2BucketGen     atomic.Uint64
+	// rescuePref 是前台救援成功路径的短期记忆（1=备用身份，
+	// 2=frida 异身份）：主身份空发放通常连续多集，下载批量
+	// 逐集重跑整链+救援既慢又给身份加压；10 分钟内同代际
+	// 前台取址直达救援路径，失败即清记落回完整编排。
+	rescuePref        atomic.Int32
+	rescuePrefUntilMs atomic.Int64
+	rescuePrefGen     atomic.Uint64
 	// statePersistMu/Timer 防抖保存通道健康与本地判定。
 	statePersistMu    sync.Mutex
 	statePersistTimer *time.Timer

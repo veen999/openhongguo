@@ -347,6 +347,19 @@ func TestParsePlaybackCollectsAllBackupURLs(t *testing.T) {
 	}
 }
 
+// gear_des_key 含 bytevc2 时以 gear 为准：codec_type 写
+// bytevc1 也标 bvc2，选流不把黑屏档当可播。
+func TestParsePlaybackGearByteVC2OverridesCodecType(t *testing.T) {
+	raw := []byte(`{"code":"0","data":{"video_model":{"status":10,"video_id":"v-gear","video_list":{"1080p":{"main_url":"https://media.invalid/1080.mp4","gear_des_key":"bytevc2_1080p","video_meta":{"definition":"1080p","codec_type":"bytevc1","vheight":1080}}}}}}`)
+	playback, err := ParsePlayback(raw, "7100000000000201")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(playback.Streams) != 1 || !playback.Streams[0].IsByteVC2() || playback.HasPlayableStream() {
+		t.Fatalf("streams = %+v", playback.Streams)
+	}
+}
+
 func TestParsePlaybackAcceptsObjectModelAndKeyedList(t *testing.T) {
 	raw := []byte(`{"code":"0","data":{"video_model":{"status":10,"video_id":"v-object","video_list":{"540p":{"main_url":"https://media.invalid/540.mp4","video_meta":{"definition":"540p","vheight":960}}}}}}`)
 	playback, err := ParsePlayback(raw, "7100000000000201")

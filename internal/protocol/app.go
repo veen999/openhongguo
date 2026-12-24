@@ -154,6 +154,14 @@ const (
 	// catalog_data_md5 / item_data_list_md5 and hit segments come
 	// back null — verified 2026-12-23).
 	PathBookDirectory = "/reading/bookapi/directory/all_items/v1/"
+	// PathBookRecommendDataPlan 是阅读器「更多改编」/详情改编区的
+	// 关联作品 plan（reader/book/recommend_data_plan/v1/，参数
+	// book_id + source；source=5 为阅读器 more_genre 面，响应带
+	// more_genre_* 字段，show_type=376「关联作品」格的 video_data
+	// 即改编短剧/漫剧、book_data 为有声版；2026-12-25 匿名实测
+	// 《序列：吃神者》12 部漫剧。related_video/v1/ 同书恒空，
+	// 本端点是现行官方路径，见 BookDetailRepository.requestAdaptIp）。
+	PathBookRecommendDataPlan = "/reading/reader/book/recommend_data_plan/v1/"
 	// PathNovelCommentBook / PathNovelCommentItem are the novel
 	// book-review / chapter-comment lists (ugc/novel_comment/*,
 	// anonymous code=0 verified 2026-12-20 and 2026-12-23; no

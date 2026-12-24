@@ -417,3 +417,72 @@ func ParseNovelCommentPage(raw []byte) (*model.NovelCommentPage, error) {
 	}
 	return out, nil
 }
+
+// ParseBookAdaptations 解析 recommend_data_plan（source=5）响应：
+// data.cell_data 里 show_type=376「关联作品」格的 video_data 是
+// 改编短剧/漫剧列表（原序即服务端排序），book_data（有声版）
+// 不在此列。data.show=false（无改编/来源不命中）或格子缺失时
+// 返回空列表而非错误。虚拍短剧（content_type=1002）按官方
+// requestAdaptIp 同口径排除。
+func ParseBookAdaptations(raw []byte) ([]model.BookAdaptation, error) {
+	var env struct {
+		Code int `json:"code"`
+		Data struct {
+			Show     *bool `json:"show"`
+			CellData []struct {
+				ShowType  int `json:"show_type"`
+				VideoData []struct {
+					SeriesID    flexString `json:"series_id"`
+					Title       string     `json:"title"`
+					Cover       string     `json:"cover"`
+					ContentType flexInt    `json:"content_type"`
+					EpisodeCnt  flexInt    `json:"episode_cnt"`
+					Score       flexString `json:"score"`
+					PlayCnt     flexInt64  `json:"play_cnt"`
+					Vertical    flexBool   `json:"vertical"`
+					VideoDetail struct {
+						SeriesCover string `json:"series_cover"`
+					} `json:"video_detail"`
+				} `json:"video_data"`
+			} `json:"cell_data"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if env.Code != 0 {
+		return nil, fmt.Errorf("book adaptations: code %d", env.Code)
+	}
+	out := []model.BookAdaptation{}
+	if env.Data.Show != nil && !*env.Data.Show {
+		return out, nil
+	}
+	seen := map[string]bool{}
+	for _, cell := range env.Data.CellData {
+		if cell.ShowType != 376 {
+			continue
+		}
+		for _, v := range cell.VideoData {
+			id := v.SeriesID.String()
+			if id == "" || seen[id] || int(v.ContentType) == 1002 {
+				continue
+			}
+			seen[id] = true
+			cover := v.Cover
+			if cover == "" {
+				cover = v.VideoDetail.SeriesCover
+			}
+			out = append(out, model.BookAdaptation{
+				SeriesID:     id,
+				Title:        v.Title,
+				Cover:        cover,
+				ContentType:  int(v.ContentType),
+				EpisodeCount: int(v.EpisodeCnt),
+				Score:        v.Score.String(),
+				PlayCount:    int64(v.PlayCnt),
+				Vertical:     bool(v.Vertical),
+			})
+		}
+	}
+	return out, nil
+}

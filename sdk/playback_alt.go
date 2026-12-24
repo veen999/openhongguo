@@ -17,7 +17,7 @@ import (
 // unidbg 同身份重签，编码桶不变，必然仍失败（盒上 44/45 集
 // MD5 3ce7bcfe 整链操作失败）。
 //
-// 对策与弹幕专用身份同构：主身份整链确认全 ByteVC2 时，用
+// 对策与弹幕专用身份同构：主身份整链确认全 ByteVC2 或空发放时，用
 // 一台持久化的播放备用身份取址（先 PLAYER——新身份实测五档
 // bytevc1 且发放最稳；PLAYER 空发放时备用身份整链一遍）。
 // 备用身份对该集也全 bvc2 时换一台新候选（至多
@@ -30,12 +30,16 @@ const (
 	playbackAltRescueTimeout = 45 * time.Second
 )
 
-// resolveViaPlaybackAlt 在主身份全 ByteVC2 时用备用身份取址。
-// 成功返回可播模型；备用路径也拿不到返回原 ErrNoPlayableStream。
-func (c *Client) resolveViaPlaybackAlt(ctx context.Context, episodeID string, opts PlaybackOptions) (*model.Playback, error) {
+// resolveViaPlaybackAlt 在主身份全 ByteVC2 或整链空发放时用
+// 备用身份取址。成功返回可播模型；备用路径也拿不到返回主链
+// 原始错误 cause（救援失败不掩盖主链结论）。
+func (c *Client) resolveViaPlaybackAlt(ctx context.Context, episodeID string, opts PlaybackOptions, cause error) (*model.Playback, error) {
+	if cause == nil {
+		cause = ErrAnonymousLimited
+	}
 	main, err := c.playbackIdentity(ctx)
 	if err != nil {
-		return nil, ErrNoPlayableStream
+		return nil, cause
 	}
 	ensureIdentityState(main, c.clock())
 	mainKey := identityKey(main)
@@ -74,7 +78,15 @@ func (c *Client) resolveViaPlaybackAlt(ctx context.Context, episodeID string, op
 			return pb, err
 		}
 	}
-	for try := 0; try < playbackAltMaxTries; try++ {
+	// 全 ByteVC2 是身份+集确定性分桶，多换几台候选才有机会
+	// 落进 bytevc1 桶；空发放多为出口/相位问题，持久化备用
+	// 身份已试过时只再注册一台新候选，避免下载批量逐集烧
+	// 注册预算（小时账本仍封顶）。
+	maxNewTries := 1
+	if errors.Is(cause, ErrNoPlayableStream) {
+		maxNewTries = playbackAltMaxTries
+	}
+	for try := 0; try < maxNewTries; try++ {
 		if rescueCtx.Err() != nil || !c.reservePlaybackAltRegistration(ctx, mainKey) {
 			break
 		}
@@ -95,7 +107,7 @@ func (c *Client) resolveViaPlaybackAlt(ctx context.Context, episodeID string, op
 			break
 		}
 	}
-	return nil, ErrNoPlayableStream
+	return nil, cause
 }
 
 // reservePlaybackAltRegistration 为一台备用候选预记独立预算

@@ -41,6 +41,51 @@ data class Album(
 }
 
 /**
+ * BookAdaptation 是一本小说的一部改编作品（阅读器「更多改编」
+ * recommend_data_plan source=5 的 show_type=376「关联作品」格
+ * video_data 一条）：SeriesID 可直接进短剧详情；ContentType 是
+ * 上游 content_type（1004=漫剧、1/7=短剧，见 ContentType 枚举）；
+ * Score 是服务端评分原文（如 "8.3"，官方面板作推荐值展示）；
+ * PlayCount 是 play_cnt；EpisodeCount 为 0 表示预约/未上线壳。
+ */
+data class BookAdaptation(
+    val seriesId: String = "",
+    val title: String = "",
+    val cover: String = "",
+    val contentType: Int = 0,
+    val episodeCount: Int = 0,
+    val score: String = "",
+    val playCount: Long = 0L,
+    val vertical: Boolean = false,
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("series_id", seriesId)
+        put("title", title)
+        put("cover", cover)
+        put("content_type", contentType)
+        put("episode_count", episodeCount)
+        put("score", score)
+        put("play_count", playCount)
+        put("vertical", vertical)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): BookAdaptation = BookAdaptation(
+            seriesId = o.opt("series_id").asString(),
+            title = o.opt("title").asString(),
+            cover = o.opt("cover").asString(),
+            contentType = o.opt("content_type").asInt(),
+            episodeCount = o.opt("episode_count").asInt(),
+            score = o.opt("score").asString(),
+            playCount = o.opt("play_count").asLong(),
+            vertical = o.opt("vertical").asBoolean(),
+        )
+    }
+}
+
+/**
  * BookDetail 是一本小说的详情本体（bookapi/detail/v1/，2026-12-23
  * 匿名实测 code=0；目录 all_items 的 book_info 同形）。
  * TotalPrice / IsPubPay 只是展示元数据：匿名正文全通实测已证它们

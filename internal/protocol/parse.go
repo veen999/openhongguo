@@ -1424,6 +1424,13 @@ func (it playbackItem) stream(seed string) model.Stream {
 	if len(s.BackupURLs) > 0 {
 		s.BackupURL = s.BackupURLs[0]
 	}
+	// gear_des_key 是档位描述串，编码信息比 codec_type 更
+	// 贴近实际文件：codec_type 写 bytevc1 而 gear 含 bytevc2
+	// 时以 gear 为准标 bvc2，否则选流会把黑屏档当可播
+	// （hongguoTV 三串拼接判定同口径）。
+	if gear := strings.ToLower(it.GearDESKey); strings.Contains(gear, "bytevc2") || strings.Contains(gear, "bvc2") {
+		s.Codec = "bytevc2"
+	}
 	protected, method := it.protection()
 	s.Protected = protected
 	s.Encryption = method

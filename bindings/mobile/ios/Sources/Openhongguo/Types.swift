@@ -44,6 +44,57 @@ public struct Album: Codable, Hashable, Sendable {
     }
 }
 
+/// BookAdaptation 是一本小说的一部改编作品（阅读器「更多改编」
+/// recommend_data_plan source=5 的 show_type=376「关联作品」格
+/// video_data 一条）：SeriesID 可直接进短剧详情；ContentType 是
+/// 上游 content_type（1004=漫剧、1/7=短剧，见 ContentType 枚举）；
+/// Score 是服务端评分原文（如 "8.3"，官方面板作推荐值展示）；
+/// PlayCount 是 play_cnt；EpisodeCount 为 0 表示预约/未上线壳。
+public struct BookAdaptation: Codable, Hashable, Sendable {
+    public var seriesId: String
+    public var title: String
+    public var cover: String
+    public var contentType: Int
+    public var episodeCount: Int
+    public var score: String
+    public var playCount: Int
+    public var vertical: Bool
+
+    public init(seriesId: String = "", title: String = "", cover: String = "", contentType: Int = 0, episodeCount: Int = 0, score: String = "", playCount: Int = 0, vertical: Bool = false) {
+        self.seriesId = seriesId
+        self.title = title
+        self.cover = cover
+        self.contentType = contentType
+        self.episodeCount = episodeCount
+        self.score = score
+        self.playCount = playCount
+        self.vertical = vertical
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case seriesId = "series_id"
+        case title
+        case cover
+        case contentType = "content_type"
+        case episodeCount = "episode_count"
+        case score
+        case playCount = "play_count"
+        case vertical
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.seriesId = try c.decodeIfPresent(String.self, forKey: .seriesId) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.cover = try c.decodeIfPresent(String.self, forKey: .cover) ?? ""
+        self.contentType = try c.decodeIfPresent(Int.self, forKey: .contentType) ?? 0
+        self.episodeCount = try c.decodeIfPresent(Int.self, forKey: .episodeCount) ?? 0
+        self.score = try c.decodeIfPresent(String.self, forKey: .score) ?? ""
+        self.playCount = try c.decodeIfPresent(Int.self, forKey: .playCount) ?? 0
+        self.vertical = try c.decodeIfPresent(Bool.self, forKey: .vertical) ?? false
+    }
+}
+
 /// BookDetail 是一本小说的详情本体（bookapi/detail/v1/，2026-12-23
 /// 匿名实测 code=0；目录 all_items 的 book_info 同形）。
 /// TotalPrice / IsPubPay 只是展示元数据：匿名正文全通实测已证它们

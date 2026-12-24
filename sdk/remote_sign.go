@@ -71,6 +71,17 @@ func (c *Client) SetSigningMode(mode string) {
 
 func (c *Client) signingMode() int32 { return c.signMode.Load() }
 
+// signingModeName 是诊断日志里的计算方式短名。
+func signingModeName(mode int32) string {
+	switch mode {
+	case SigningModeUnidbg:
+		return "unidbg"
+	case SigningModeFrida:
+		return "frida"
+	}
+	return "local"
+}
+
 // UserConfirmSigningMode 是设置弹层「确认」的专用入口：用户亲手确认
 // 的计算方式立即成为生效方式。与 SetSigningMode 的区别是不做同值
 // 早退——用户重选当前已选方式是明确的操作意图：如本地已被自动切到
@@ -595,6 +606,9 @@ func (c *Client) resolvePlaybackViaFrida(ctx context.Context, episodeID string) 
 			return playback, perr
 		}
 		if playback != nil {
+			// 全 ByteVC2 模型丢弃前捕获 fallback_api：远程锚点
+			// 的编码梯队靠它进（见 media.go 远程锚点救援）。
+			captureBvc2Model(ctx, playback)
 			perr = ErrNoPlayableStream
 		}
 		lastErr = perr
@@ -627,6 +641,9 @@ func (c *Client) resolvePlaybackViaFrida(ctx context.Context, episodeID string) 
 			return playback, perr
 		}
 		if playback != nil {
+			// 全 ByteVC2 模型丢弃前捕获 fallback_api：远程锚点
+			// 的编码梯队靠它进（见 media.go 远程锚点救援）。
+			captureBvc2Model(ctx, playback)
 			perr = ErrNoPlayableStream
 		}
 		lastErr = perr
@@ -652,6 +669,7 @@ func (c *Client) resolvePlaybackViaFrida(ctx context.Context, episodeID string) 
 				return playback, perr
 			}
 			if playback != nil {
+				captureBvc2Model(ctx, playback)
 				perr = ErrNoPlayableStream
 			}
 			lastErr = perr

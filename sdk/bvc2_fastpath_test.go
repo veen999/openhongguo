@@ -287,25 +287,25 @@ func TestPlayerDL4EarlyChannel(t *testing.T) {
 	}
 }
 
-// fallback 编码梯队 1→3→h264：逐级失败才下一级，可播即停。
+// fallback 编码梯队 1→3→0+force h264：逐级失败才下一级，可播即停。
 func TestFallbackCodecLadder(t *testing.T) {
 	var tried []string
 	pb, err := runFallbackCodecLadder(context.Background(),
-		func(_ context.Context, codecType string) (*model.Playback, error) {
-			tried = append(tried, codecType)
-			if codecType == "" {
+		func(_ context.Context, step fallbackCodecStep) (*model.Playback, error) {
+			tried = append(tried, step.codecType+"+"+step.forceCodec)
+			if step.forceCodec == "h264" {
 				return bytevc1Playback(), nil
 			}
 			return nil, ErrAnonymousLimited
 		})
 	if pb == nil || err != nil || len(tried) != 3 ||
-		tried[0] != "1" || tried[1] != "3" || tried[2] != "" {
+		tried[0] != "1+" || tried[1] != "3+" || tried[2] != "0+h264" {
 		t.Fatalf("pb=%v err=%v tried=%v", pb, err, tried)
 	}
 	tried = nil
 	pb, _ = runFallbackCodecLadder(context.Background(),
-		func(_ context.Context, codecType string) (*model.Playback, error) {
-			tried = append(tried, codecType)
+		func(_ context.Context, step fallbackCodecStep) (*model.Playback, error) {
+			tried = append(tried, step.codecType)
 			return bytevc1Playback(), nil
 		})
 	if pb == nil || len(tried) != 1 || tried[0] != "1" {
