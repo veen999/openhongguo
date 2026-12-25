@@ -171,7 +171,9 @@ func TestParseNovelReplyReplies(t *testing.T) {
 // 小说 ugc 头像实测形态（2026-12-25 probe-reviews2）：user_avatar
 // 与 expand_user_avatar 同为无签名 byteimg .heic（默认头像），必须
 // 换 .png 模板下发，不能丢弃成空串；expand 有 jpeg/png 版时优先
-// 用它；签名 .heic 改路径会破签名，只剩它时留空走首字兜底。
+// 用它；签名 .heic 改路径会破签名（2026-12-26 书评真头像实测
+// 换扩展名/去签名全 403、原链 200 image/heic），只剩它时原样
+// 透传给调用方解码，不能丢弃成空串。
 func TestNovelCommentAvatarHeicFallback(t *testing.T) {
 	raw := []byte(`{"code":0,"data":{"comment_cnt":3,"comment":[` +
 		`{"comment_id":"1","text":"甲","user_info":{"user_id":"7","user_name":"用户7",` +
@@ -204,8 +206,9 @@ func TestNovelCommentAvatarHeicFallback(t *testing.T) {
 	if page.Items[1].UserAvatar != wantJPEG {
 		t.Fatalf("expand jpeg avatar = %q, want %q", page.Items[1].UserAvatar, wantJPEG)
 	}
-	if page.Items[2].UserAvatar != "" {
-		t.Fatalf("signed heic-only avatar = %q, want empty", page.Items[2].UserAvatar)
+	wantSignedHeic := "https://p3-reading-sign.fqnovelpic.com/tos-cn-i-x/def~tplv-s85hriknmn-jpeg-v1:144:0.heic?lk3s=k&x-signature=s"
+	if page.Items[2].UserAvatar != wantSignedHeic {
+		t.Fatalf("signed heic-only avatar = %q, want %q", page.Items[2].UserAvatar, wantSignedHeic)
 	}
 }
 

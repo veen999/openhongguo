@@ -374,4 +374,19 @@ func TestBookDetailDirectoryComments(t *testing.T) {
 			t.Fatalf("log %q missing:\n%s", want, logs.joined())
 		}
 	}
+	// 小说社区评论读必须呈现 aid=1967（8662 下昵称/头像被服务端
+	// 打码成「用户+数字」+默认头像，2026-12-26 实测）；详情等
+	// 其余小说读仍是红果 aid=8662。
+	for _, u := range stub.urls {
+		switch {
+		case strings.Contains(u, "/reading/ugc/novel_comment/"):
+			if !strings.Contains(u, "aid=1967") {
+				t.Fatalf("novel comment url missing aid=1967: %s", u)
+			}
+		case strings.Contains(u, "/reading/bookapi/detail/"):
+			if !strings.Contains(u, "aid=8662") {
+				t.Fatalf("book detail url missing aid=8662: %s", u)
+			}
+		}
+	}
 }

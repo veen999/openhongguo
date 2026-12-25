@@ -3,10 +3,22 @@ package protocol
 // Public application constants observed on com.phoenix.read 7.4.5.16.
 // They are app identity, not a copied device credential.
 const (
-	Package        = "com.phoenix.read"
-	VersionName    = "7.4.5.16"
-	VersionCode    = "74516"
-	AID            = "8662"
+	Package     = "com.phoenix.read"
+	VersionName = "7.4.5.16"
+	VersionCode = "74516"
+	AID         = "8662"
+	// NovelAID is the TomatoNovel app id (official AppID enum:
+	// TomatoNovel=1967, Hongguo=8662). The novel-community UGC
+	// reads (ugc/novel_comment/*, ugc/reply/*) key profile
+	// visibility on the query aid: under 8662 every reviewer is
+	// masked server-side (user_name="用户"+uid 前 8 位、统一默认
+	// 头像，2026-12-26《序列：吃神者》实测书评/章评/二级回复
+	// 全打码，个人主页同样打码）, under 1967 the same comment
+	// ids/order/counts come back with the real nickname/avatar.
+	// Only those novel-comment reads present NovelAID; everything
+	// else (incl. the series-review summary on the same legacy
+	// route) stays on AID.
+	NovelAID       = "1967"
 	AppName        = "novelread"
 	DevicePlatform = "android"
 

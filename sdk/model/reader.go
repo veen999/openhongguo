@@ -215,6 +215,9 @@ type NovelReplyPage struct {
 // NovelComment 是小说书评/章评一条（ugc/novel_comment/{book,item}/v1/，
 // 2026-12-20 + 2026-12-23 匿名实测 code=0）。与短剧剧评
 // （SeriesReviews，commentapi 体系）是两套，勿混计数口径。
+// UserName/UserAvatar 是真昵称/真头像的前提是请求呈现小说端
+// aid=1967（aid=8662 下服务端把每条打码成「用户+数字」+统一
+// 默认头像，2026-12-26 实测，见 protocol.NovelAID）。
 type NovelComment struct {
 	ID              string              `json:"id"`
 	GroupID         string              `json:"group_id,omitempty"`

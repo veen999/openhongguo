@@ -37,6 +37,27 @@ func (c *Client) novelGET(ctx context.Context, p *DeviceProfile, path string, ex
 	return raw, err
 }
 
+// novelCommentGET 是小说社区评论读（书评/章评/二三级回复）的签名
+// GET：与 novelGET 同构造，但 query aid 呈现番茄小说的 1967 而非
+// 红果 8662——服务端按 aid 决定资料可见性，8662 下每条 user_info
+// 都被打码（user_name="用户"+uid 前 8 位、统一默认头像，个人主页
+// 同样打码），1967 下同一批条目（id/顺序/赞/回复数不变）回真昵称
+// 与真头像（2026-12-26《序列：吃神者》7346057588347259929 实测：
+// 书评/章评/二级回复三处对照；x-ss-dp 头不影响，决定项是 query
+// aid，头仍随 aid 对齐）。副作用：书评页 score_cnt/context 随之
+// 是小说端点评口径（同书 225145/「22.5万人点评」，8662 下
+// 57577/「5.8万人点评」），comment_cnt 两口径一致。短剧剧评摘要
+// （SeriesReviewSummary，同路由）不走这里，仍 8662。
+func (c *Client) novelCommentGET(ctx context.Context, p *DeviceProfile, path string, extra [][2]string) ([]byte, error) {
+	pairs := append(protocol.NovelCommentQueryPairs(c.identity(p)), extra...)
+	ticket := c.clock().UnixMilli()
+	rawQuery, headers := sign.SignGET(pairs, ticket, p.DeviceID, protocol.VersionName, nil)
+	h := anonymousHeaders(c, p, ticket, headers)
+	h["x-ss-dp"] = protocol.NovelAID
+	raw, _, err := c.doRaw(ctx, "GET", c.apiOrigin+path+"?"+rawQuery, h, nil)
+	return raw, err
+}
+
 // BookDetail 加载一本小说的详情本体（bookapi/detail/v1/）：
 // 作者/字数/评分/首末章/关联有声书等。空响应归 ErrAnonymousLimited，
 // 调用方应保留列表面已有字段降级展示，不要白屏。
@@ -265,7 +286,9 @@ func (o NovelCommentOptions) normalized() (offset, count int) {
 
 // NovelBookComments 加载一页小说书评（ugc/novel_comment/book/v1/，
 // 详情页书评区）：条目带评分与回复预览，首页另带 ScoreCount 与
-// 平台原文案 Context。失败应降级隐藏评论区，绝不阻断阅读。
+// 平台原文案 Context（小说端点评口径，见 novelCommentGET 的
+// aid=1967 说明——8662 下昵称/头像全被服务端打码）。失败应降级
+// 隐藏评论区，绝不阻断阅读。
 func (c *Client) NovelBookComments(ctx context.Context, bookID string, opts NovelCommentOptions) (*model.NovelCommentPage, error) {
 	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.NovelCommentPage, error) {
 		if !validID(bookID) {
@@ -299,7 +322,7 @@ func (c *Client) novelComments(ctx context.Context, kind, path string, base [][2
 		[2]string{"offset", strconv.Itoa(offset)},
 		[2]string{"count", strconv.Itoa(count)},
 	)
-	raw, err := c.novelGET(ctx, p, path, pairs)
+	raw, err := c.novelCommentGET(ctx, p, path, pairs)
 	if err != nil {
 		c.novelLogf("novel_comment_%s book=%s item=%s offset=%d err=%v cost_ms=%d",
 			kind, bookID, itemID, offset, err, c.clock().Sub(start).Milliseconds())
@@ -396,7 +419,7 @@ func (c *Client) novelReplies(ctx context.Context, kind, path string, base [][2]
 		[2]string{"count", strconv.Itoa(count)},
 		[2]string{"service_id", strconv.Itoa(serviceID)},
 	)
-	raw, err := c.novelGET(ctx, p, path, pairs)
+	raw, err := c.novelCommentGET(ctx, p, path, pairs)
 	if err != nil {
 		c.novelLogf("%s book=%s comment=%s reply=%s offset=%d err=%v cost_ms=%d",
 			kind, bookID, commentID, replyID, offset, err, c.clock().Sub(start).Milliseconds())

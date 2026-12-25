@@ -68,15 +68,20 @@ func isHeicURL(u string) bool {
 // .heic/.png 成对下发有实测样本（…~tplv-1yzifmftcy-expand:200:0:0
 // 的 user_avatar=.heic、expand_user_avatar=.png）——故无签名时把
 // 扩展名换成 .png 取同图。带签名的链接改路径会使签名失效
-// （x-signature 覆盖路径），且签名头像通常另有 expand 的 jpeg
-// 版，这类只剩 .heic 时仍返回空串走首字兜底，不下发必失败的
-// 链接。非 tplv 模板的 .heic 同理不臆测格式转换。
+// （x-signature 覆盖路径，2026-12-26 实测换 .jpeg/.png、去签名、
+// 换 byteimg 域名全 403），而小说书评真头像恰是这种签名 .heic
+// （user_avatar 与 expand 同为 …~tplv-s85hriknmn-jpeg-v1:144:0
+// .heic?x-signature=…，无 jpeg 版），原链本身 200 image/heic，
+// 故签名 .heic 原样透传给调用方解码（App Coil/ImageDecoder
+// Android 9+ 可解，封面/评论附图同口径），不再丢弃成空串让
+// 头像只剩首字。非 tplv 模板的 .heic 同理不臆测格式转换、原样
+// 透传。
 func heicAvatarFallback(u string) string {
 	if !isHeicURL(u) {
 		return u
 	}
 	if strings.Contains(u, "x-signature=") || strings.Contains(u, "signature=") {
-		return ""
+		return u
 	}
 	path, query := u, ""
 	if i := strings.Index(u, "?"); i >= 0 {
@@ -91,7 +96,7 @@ func heicAvatarFallback(u string) string {
 	}
 	if !strings.Contains(path, "~tplv-") ||
 		!(strings.HasSuffix(host, "byteimg.com") || strings.HasSuffix(host, "fqnovelpic.com")) {
-		return ""
+		return u
 	}
 	return path[:len(path)-len(".heic")] + ".png" + query
 }
@@ -3009,11 +3014,10 @@ func panelBaseInfo(raw json.RawMessage) (string, string) {
 	}
 	nick := str("user_name", "nickname", "nick_name", "name")
 	avatar := str("user_avatar", "expand_user_avatar", "avatar_url", "avatar_thumb_url", "avatar_medium_url")
-	// user_avatar 有时是 .heic 链接（如剧评出品方头像），Coil 解不出会
-	// 留一个空色块；改取 expand_user_avatar 的 jpeg 版。expand 也是
-	// .heic 时（小说 ugc 默认头像两字段同为无签名 .heic）走
-	// heicAvatarFallback 换 .png 模板，仍不行才留空（调用方按昵称
-	// 首字兜底）。
+	// user_avatar 有时是 .heic 链接（如剧评出品方头像）；优先改取
+	// expand_user_avatar 的 jpeg 版。expand 也是 .heic 时走
+	// heicAvatarFallback（无签名换 .png 模板、签名原样透传给
+	// 调用方解码），不丢弃成空串。
 	if isHeicURL(avatar) {
 		if alt := str("expand_user_avatar", "avatar_url", "avatar_thumb_url", "avatar_medium_url"); alt != "" && !isHeicURL(alt) {
 			avatar = alt

@@ -166,6 +166,22 @@ func DeviceQueryPairs(id SearchIdentity) [][2]string {
 	return deviceQueryPairs(id, VersionCode, VersionName)
 }
 
+// NovelCommentQueryPairs is DeviceQueryPairs presenting the
+// TomatoNovel aid (NovelAID) instead of the Hongguo aid: the
+// novel-community comment reads mask every reviewer's name/avatar
+// under aid=8662 and return the real profile under aid=1967
+// (same items, see NovelAID). Pair order is unchanged; only the
+// aid value differs, and the signature covers it as usual.
+func NovelCommentQueryPairs(id SearchIdentity) [][2]string {
+	pairs := DeviceQueryPairs(id)
+	for i := range pairs {
+		if pairs[i][0] == "aid" {
+			pairs[i][1] = NovelAID
+		}
+	}
+	return pairs
+}
+
 // deviceQueryPairs is DeviceQueryPairs with an explicit version profile.
 // A few channels present the client generation that introduced them
 // rather than the app's current version (see app.go).

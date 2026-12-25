@@ -333,8 +333,9 @@ type novelUserWire struct {
 
 func (u novelUserWire) avatar() string {
 	// 实测小说 ugc 评论 user_avatar 与 expand_user_avatar 常同为
-	// 无签名 .heic（默认头像），没有 jpeg/png 版字段；只剩 .heic
-	// 时走 heicAvatarFallback 换 .png 模板，而不是丢弃成空串让
+	// .heic（打码时无签名默认头像、真头像时签名链），没有
+	// jpeg/png 版字段；只剩 .heic 时走 heicAvatarFallback（无
+	// 签名换 .png 模板、签名原样透传），而不是丢弃成空串让
 	// App 只剩首字占位（书评/回复/详情预览头像不加载的根因）。
 	avatar := u.UserAvatar
 	if avatar == "" {
