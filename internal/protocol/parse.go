@@ -2609,14 +2609,23 @@ func ParsePanelCommentList(raw []byte) (*PanelCommentListResult, error) {
 // panel stream: items live at data.reply_list with the common block under
 // a capital-C "Common" key and the item id at reply_id; paging info lives
 // at data.comment_list_info with a plain offset cursor and an explicit
-// total. Items reuse the panel item model.
+// total. Items reuse the panel item model. Anchoring the same route on a
+// 二级 reply id returns its 三级 replies flat (互回靠 reply_to_reply_id
+// 指认、reply_to_user_info 带被回者；2026-12-25 剧评实测：二级 37 条
+// total=97=37+Σstat.reply_count，三级锚点 16/16 取全）。服务端回
+// 最新在最上（二级小页甚至热度混排且与后续页重叠），解析层统一按
+// create_timestamp 正序（最新在最下）；跨页拼全量后调用方须按 id
+// 去重并再做一次全局正序。
 func ParseReplyList(raw []byte) (*PanelCommentListResult, error) {
 	var env struct {
 		Code flexString `json:"code"`
 		Data struct {
 			List []struct {
-				ReplyID flexString `json:"reply_id"`
-				Common  struct {
+				ReplyID          flexString      `json:"reply_id"`
+				ReplyToCommentID flexString      `json:"reply_to_comment_id"`
+				ReplyToReplyID   flexString      `json:"reply_to_reply_id"`
+				ReplyToUserInfo  json.RawMessage `json:"reply_to_user_info"`
+				Common           struct {
 					CreateTimestamp flexInt64 `json:"create_timestamp"`
 					Content         struct {
 						Text string `json:"text"`
@@ -2653,18 +2662,47 @@ func ParseReplyList(raw []byte) (*PanelCommentListResult, error) {
 			continue
 		}
 		nick, avatar := panelBaseInfo(row.Common.UserInfo.BaseInfo)
+		toUserID, toNick := replyToUser(row.ReplyToUserInfo)
 		out.Items = append(out.Items, model.CommentPanelItem{
-			ID:              row.ReplyID.String(),
-			Text:            row.Common.Content.Text,
-			UserID:          row.Common.UserInfo.UserID.String(),
-			Nickname:        nick,
-			Avatar:          avatar,
-			DiggCount:       int64(row.Stat.DiggCount),
-			ReplyCount:      int64(row.Stat.ReplyCount),
-			CreateTimestamp: int64(row.Common.CreateTimestamp),
+			ID:               row.ReplyID.String(),
+			Text:             row.Common.Content.Text,
+			UserID:           row.Common.UserInfo.UserID.String(),
+			Nickname:         nick,
+			Avatar:           avatar,
+			DiggCount:        int64(row.Stat.DiggCount),
+			ReplyCount:       int64(row.Stat.ReplyCount),
+			CreateTimestamp:  int64(row.Common.CreateTimestamp),
+			ReplyToCommentID: row.ReplyToCommentID.String(),
+			ReplyToReplyID:   row.ReplyToReplyID.String(),
+			ReplyToUserID:    toUserID,
+			ReplyToNickname:  toNick,
 		})
 	}
+	sort.SliceStable(out.Items, func(i, j int) bool {
+		if out.Items[i].CreateTimestamp != out.Items[j].CreateTimestamp {
+			return out.Items[i].CreateTimestamp < out.Items[j].CreateTimestamp
+		}
+		return out.Items[i].ID < out.Items[j].ID
+	})
 	return out, nil
+}
+
+// replyToUser extracts the replied-to user from a reply item's
+// reply_to_user_info (same user_info shape as the author block:
+// user_id + base_info; empty object on 二级 items).
+func replyToUser(raw json.RawMessage) (userID, nickname string) {
+	if len(raw) == 0 {
+		return "", ""
+	}
+	var u struct {
+		UserID   flexString      `json:"user_id"`
+		BaseInfo json.RawMessage `json:"base_info"`
+	}
+	if err := json.Unmarshal(raw, &u); err != nil {
+		return "", ""
+	}
+	nickname, _ = panelBaseInfo(u.BaseInfo)
+	return u.UserID.String(), nickname
 }
 
 // reviewUserTag extracts the identity badge （出品方 etc.) and VIP icon

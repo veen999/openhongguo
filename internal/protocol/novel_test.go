@@ -88,3 +88,82 @@ func TestParseBookAdaptations(t *testing.T) {
 		t.Fatalf("second cover/score fallback: %+v", out[1])
 	}
 }
+
+func TestParsePlanAdaptations(t *testing.T) {
+	raw := []byte(`{"code":0,"data":[{"show_type":506,"cell_data":[` +
+		`{"show_type":547,"cell_name":"相关作品","video_data":[` +
+		`{"series_id":"7707350464529959961","title":"序列：吃神者年番第一季","cover":"https://x/a.heic","content_type":1004,"episode_cnt":1000,"score":"8.2","play_cnt":14886048,"tag_info":{"text":"同IP"}},` +
+		`{"series_id":"7713815453721693246","title":"预告壳","content_type":1007,"episode_cnt":0},` +
+		`{"series_id":"7707350464529959961","title":"dup","content_type":1004,"episode_cnt":1000}` +
+		`]}]}]}`)
+	out, err := ParsePlanAdaptations(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0].ContentType != 1004 || out[0].EpisodeCount != 1000 || out[0].PlayCount != 14886048 {
+		t.Fatalf("plan adaptations: %+v", out)
+	}
+	empty, err := ParsePlanAdaptations([]byte(`{"code":0,"data":[]}`))
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("no slot: %v %v", empty, err)
+	}
+}
+
+// 二级全量（book_detail）：服务端热度序分页，解析层排时间正序；
+// reply_cnt/sub_reply/reply_to_* 全字段保留，时间戳为 Unix 秒。
+func TestParseNovelCommentRepliesSortsAndFields(t *testing.T) {
+	raw := []byte(`{"code":0,"message":"SUCCESS","data":{"reply_count":110,"has_more":true,"next_offset":50,` +
+		`"comment":{"comment_id":"100","reply_list":[` +
+		`{"reply_id":"202","text":"热","digg_count":280,"reply_cnt":117,"create_timestamp":1791314484,"level":2,"service_id":2,` +
+		`"reply_to_comment_id":"100","reply_to_reply_id":"0","user_info":{"user_id":"7","user_name":"甲"},` +
+		`"sub_reply":[{"reply_id":"302","text":"三级新","create_timestamp":1791400000,"level":2,"reply_to_comment_id":"202","reply_to_reply_id":"301","user_info":{"user_name":"丙"}},` +
+		`{"reply_id":"301","text":"三级旧","create_timestamp":1791334600,"level":2,"reply_to_comment_id":"202","reply_to_reply_id":"0","user_info":{"user_name":"乙"}}]},` +
+		`{"reply_id":"201","text":"早","digg_count":3,"reply_cnt":0,"create_timestamp":1790901206,"level":2,"service_id":2,` +
+		`"reply_to_comment_id":"100","reply_to_reply_id":"0","user_info":{"user_id":"8","user_name":"丁"}}]}}}`)
+	page, err := ParseNovelCommentReplies(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 110 || !page.HasMore || page.NextOffset != 50 || len(page.Items) != 2 {
+		t.Fatalf("page = %+v", page)
+	}
+	// 正序：早的在前、最新在最下（与服务端热度序相反）
+	if page.Items[0].ID != "201" || page.Items[1].ID != "202" {
+		t.Fatalf("order = %s,%s want 201,202", page.Items[0].ID, page.Items[1].ID)
+	}
+	hot := page.Items[1]
+	if hot.ReplyCount != 117 || hot.CreateTimestamp != 1791314484 || hot.Level != 2 ||
+		hot.ServiceID != 2 || hot.ReplyToCommentID != "100" || hot.ReplyToReplyID != "0" {
+		t.Fatalf("hot = %+v", hot)
+	}
+	if len(hot.SubReplies) != 2 || hot.SubReplies[0].ID != "301" || hot.SubReplies[1].ID != "302" ||
+		hot.SubReplies[1].ReplyToReplyID != "301" || hot.SubReplies[0].CreateTimestamp != 1791334600 {
+		t.Fatalf("sub = %+v", hot.SubReplies)
+	}
+}
+
+// 三级全量（reply/book_detail）：data.count 为总数，平铺互回靠
+// reply_to_reply_id 指认；空列表是正常态。
+func TestParseNovelReplyReplies(t *testing.T) {
+	raw := []byte(`{"code":0,"data":{"count":117,"has_more":false,"next_offset":117,"reply_list":[` +
+		`{"reply_id":"302","text":"回三级","create_timestamp":1791400000,"level":2,"service_id":2,` +
+		`"reply_to_comment_id":"202","reply_to_reply_id":"301","user_info":{"user_name":"丙"}},` +
+		`{"reply_id":"301","text":"回二级","create_timestamp":1791334600,"level":2,"service_id":2,` +
+		`"reply_to_comment_id":"202","reply_to_reply_id":"0","user_info":{"user_name":"乙"}}]}}`)
+	page, err := ParseNovelReplyReplies(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 117 || page.HasMore || page.NextOffset != 117 || len(page.Items) != 2 ||
+		page.Items[0].ID != "301" || page.Items[1].ReplyToReplyID != "301" ||
+		page.Items[1].ReplyCount != 0 {
+		t.Fatalf("page = %+v", page)
+	}
+	empty, err := ParseNovelReplyReplies([]byte(`{"code":0,"data":{"count":0,"reply_list":[]}}`))
+	if err != nil || len(empty.Items) != 0 || empty.Total != 0 {
+		t.Fatalf("empty: %v %+v", err, empty)
+	}
+	if _, err := ParseNovelCommentReplies([]byte(`{"code":101003,"message":"操作失败","data":{}}`)); err == nil {
+		t.Fatal("code 101003 should error")
+	}
+}

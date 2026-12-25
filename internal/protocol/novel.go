@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -330,6 +331,135 @@ func (u novelUserWire) avatar() string {
 	return httpsURL(avatar)
 }
 
+// novelReplyWire 是 ugc 回复条目的统一线形：书评内嵌预览
+// detail_reply_list、book_detail 的 comment.reply_list（二级）、
+// reply/book_detail 的 data.reply_list（三级）与二级条目内嵌的
+// sub_reply 三级预览同形（2026-12-25 匿名实测）。reply_cnt 是
+// 下挂三级数；sub_reply 仅二级全量条目带（至多 10 条）。
+type novelReplyWire struct {
+	ReplyID          flexString       `json:"reply_id"`
+	Text             string           `json:"text"`
+	DiggCount        flexInt64        `json:"digg_count"`
+	ReplyCnt         flexInt64        `json:"reply_cnt"`
+	CreateTimestamp  flexInt64        `json:"create_timestamp"`
+	Level            flexInt          `json:"level"`
+	ServiceID        flexInt          `json:"service_id"`
+	ReplyToCommentID flexString       `json:"reply_to_comment_id"`
+	ReplyToReplyID   flexString       `json:"reply_to_reply_id"`
+	UserInfo         novelUserWire    `json:"user_info"`
+	SubReply         []novelReplyWire `json:"sub_reply"`
+}
+
+func (r novelReplyWire) toModel() model.NovelCommentReply {
+	out := model.NovelCommentReply{
+		ID:               r.ReplyID.String(),
+		Text:             r.Text,
+		DiggCount:        int64(r.DiggCount),
+		ReplyCount:       int64(r.ReplyCnt),
+		CreateTimestamp:  int64(r.CreateTimestamp),
+		UserID:           r.UserInfo.UserID.String(),
+		UserName:         r.UserInfo.UserName,
+		UserAvatar:       r.UserInfo.avatar(),
+		Level:            int(r.Level),
+		ServiceID:        int(r.ServiceID),
+		ReplyToCommentID: r.ReplyToCommentID.String(),
+		ReplyToReplyID:   r.ReplyToReplyID.String(),
+	}
+	for _, s := range r.SubReply {
+		if s.ReplyID.String() == "" && s.Text == "" {
+			continue
+		}
+		out.SubReplies = append(out.SubReplies, s.toModel())
+	}
+	sortNovelReplies(out.SubReplies)
+	return out
+}
+
+// sortNovelReplies 按发布时间正序（最新在最下），同秒按 id 稳定
+// 次序。服务端二级分页是热度序、预览是热度子集，统一在解析层
+// 排正序；跨页全列正序仍需调用方累计后全局排序（见
+// model.NovelReplyPage）。
+func sortNovelReplies(items []model.NovelCommentReply) {
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].CreateTimestamp != items[j].CreateTimestamp {
+			return items[i].CreateTimestamp < items[j].CreateTimestamp
+		}
+		return items[i].ID < items[j].ID
+	})
+}
+
+func novelReplyItems(wires []novelReplyWire) []model.NovelCommentReply {
+	out := []model.NovelCommentReply{}
+	for _, r := range wires {
+		if r.ReplyID.String() == "" && r.Text == "" {
+			continue
+		}
+		out = append(out, r.toModel())
+	}
+	sortNovelReplies(out)
+	return out
+}
+
+// ParseNovelCommentReplies 读 novel_comment/book_detail/v1/ 信封：
+// 一条书评的二级回复全量一页在 data.comment.reply_list，
+// data.reply_count/has_more/next_offset 是分页口径（服务端热度序
+// 分页，解析层排时间正序）。comment 本体不回传，调用方已有。
+func ParseNovelCommentReplies(raw []byte) (*model.NovelReplyPage, error) {
+	var env struct {
+		Code    flexString `json:"code"`
+		Message string     `json:"message"`
+		Data    struct {
+			Comment struct {
+				ReplyList []novelReplyWire `json:"reply_list"`
+			} `json:"comment"`
+			ReplyCount flexInt64 `json:"reply_count"`
+			HasMore    flexBool  `json:"has_more"`
+			NextOffset flexInt   `json:"next_offset"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if err := checkEnvelopeCode("novel comment replies", env.Code, env.Message); err != nil {
+		return nil, err
+	}
+	return &model.NovelReplyPage{
+		Items:      novelReplyItems(env.Data.Comment.ReplyList),
+		Total:      int64(env.Data.ReplyCount),
+		HasMore:    bool(env.Data.HasMore),
+		NextOffset: int(env.Data.NextOffset),
+	}, nil
+}
+
+// ParseNovelReplyReplies 读 ugc/reply/book_detail/v1/ 信封：锚定
+// 一条二级回复的三级全量一页在 data.reply_list（平铺，互回靠
+// reply_to_reply_id 指认），data.count 是总数，服务端本身时间
+// 正序分页。data.book_reply 是锚点本体，不回传。
+func ParseNovelReplyReplies(raw []byte) (*model.NovelReplyPage, error) {
+	var env struct {
+		Code    flexString `json:"code"`
+		Message string     `json:"message"`
+		Data    struct {
+			ReplyList  []novelReplyWire `json:"reply_list"`
+			Count      flexInt64        `json:"count"`
+			HasMore    flexBool         `json:"has_more"`
+			NextOffset flexInt          `json:"next_offset"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if err := checkEnvelopeCode("novel reply replies", env.Code, env.Message); err != nil {
+		return nil, err
+	}
+	return &model.NovelReplyPage{
+		Items:      novelReplyItems(env.Data.ReplyList),
+		Total:      int64(env.Data.Count),
+		HasMore:    bool(env.Data.HasMore),
+		NextOffset: int(env.Data.NextOffset),
+	}, nil
+}
+
 // ParseNovelCommentPage reads a ugc/novel_comment/{book,item}/v1/
 // envelope (same comment array shape both sides; book side adds
 // score_cnt/context). Empty comment lists are a normal state.
@@ -339,26 +469,19 @@ func ParseNovelCommentPage(raw []byte) (*model.NovelCommentPage, error) {
 		Message string     `json:"message"`
 		Data    struct {
 			Comment []struct {
-				CommentID       flexString    `json:"comment_id"`
-				GroupID         flexString    `json:"group_id"`
-				BookID          flexString    `json:"book_id"`
-				ItemID          flexString    `json:"item_id"`
-				Text            string        `json:"text"`
-				Score           flexScore     `json:"score"`
-				DiggCount       flexInt64     `json:"digg_count"`
-				ReplyCount      flexInt64     `json:"reply_count"`
-				CreateTimestamp flexInt64     `json:"create_timestamp"`
-				Level           flexInt       `json:"level"`
-				ServiceID       flexInt       `json:"service_id"`
-				UserInfo        novelUserWire `json:"user_info"`
-				DetailReplies   []struct {
-					ReplyID          flexString    `json:"reply_id"`
-					Text             string        `json:"text"`
-					DiggCount        flexInt64     `json:"digg_count"`
-					CreateTimestamp  flexInt64     `json:"create_timestamp"`
-					ReplyToCommentID flexString    `json:"reply_to_comment_id"`
-					UserInfo         novelUserWire `json:"user_info"`
-				} `json:"detail_reply_list"`
+				CommentID       flexString       `json:"comment_id"`
+				GroupID         flexString       `json:"group_id"`
+				BookID          flexString       `json:"book_id"`
+				ItemID          flexString       `json:"item_id"`
+				Text            string           `json:"text"`
+				Score           flexScore        `json:"score"`
+				DiggCount       flexInt64        `json:"digg_count"`
+				ReplyCount      flexInt64        `json:"reply_count"`
+				CreateTimestamp flexInt64        `json:"create_timestamp"`
+				Level           flexInt          `json:"level"`
+				ServiceID       flexInt          `json:"service_id"`
+				UserInfo        novelUserWire    `json:"user_info"`
+				DetailReplies   []novelReplyWire `json:"detail_reply_list"`
 			} `json:"comment"`
 			CommentCnt flexInt64 `json:"comment_cnt"`
 			ScoreCnt   flexInt64 `json:"score_cnt"`
@@ -401,17 +524,8 @@ func ParseNovelCommentPage(raw []byte) (*model.NovelCommentPage, error) {
 			Level:           int(cm.Level),
 			ServiceID:       int(cm.ServiceID),
 		}
-		for _, r := range cm.DetailReplies {
-			item.Replies = append(item.Replies, model.NovelCommentReply{
-				ID:               r.ReplyID.String(),
-				Text:             r.Text,
-				DiggCount:        int64(r.DiggCount),
-				CreateTimestamp:  int64(r.CreateTimestamp),
-				UserID:           r.UserInfo.UserID.String(),
-				UserName:         r.UserInfo.UserName,
-				UserAvatar:       r.UserInfo.avatar(),
-				ReplyToCommentID: r.ReplyToCommentID.String(),
-			})
+		if len(cm.DetailReplies) > 0 {
+			item.Replies = novelReplyItems(cm.DetailReplies)
 		}
 		out.Items = append(out.Items, item)
 	}
@@ -483,6 +597,90 @@ func ParseBookAdaptations(raw []byte) ([]model.BookAdaptation, error) {
 				Vertical:     bool(v.Vertical),
 			})
 		}
+	}
+	return out, nil
+}
+
+// ParsePlanAdaptations 解析 plan（detail_page_more_related）响应里
+// show_type=547「相关作品」格的 video_data 为改编条目：与
+// ParsePlanRelated 同源，但保留 content_type/play_cnt，且不分
+// 家族季/同IP——「更多改编」要的是同 IP 全部季（年番各季等），
+// recommend_data_plan source=5 匿名只下发 12 部精选（2026-12-25
+// 《序列：吃神者》实测：has_more=false、offset/limit/count 均不
+// 扩列，年番 8 季不在内），完整 IP 清单在以任一改编剧为锚的
+// plan 547 格里（同日实测 25 条含年番全季）。预约壳
+// （episode_cnt=0 / content_type=1007 预告）与虚拍（1002）排除：
+// 改编面板只列已上线可看的。格子缺失返回空列表而非错误。
+func ParsePlanAdaptations(raw []byte) ([]model.BookAdaptation, error) {
+	var env struct {
+		Code int `json:"code"`
+		Data any `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if env.Code != 0 {
+		return nil, fmt.Errorf("plan adaptations: code %d", env.Code)
+	}
+	var slot map[string]any
+	var find func(v any) bool
+	find = func(v any) bool {
+		switch t := v.(type) {
+		case map[string]any:
+			if st, ok := t["show_type"].(float64); ok && st == 547 {
+				slot = t
+				return true
+			}
+			for _, child := range t {
+				if find(child) {
+					return true
+				}
+			}
+		case []any:
+			for _, child := range t {
+				if find(child) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if !find(env.Data) {
+		return []model.BookAdaptation{}, nil
+	}
+	items, _ := slot["video_data"].([]any)
+	out := make([]model.BookAdaptation, 0, len(items))
+	seen := map[string]bool{}
+	for _, it := range items {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		str := func(k string) string {
+			s, _ := m[k].(string)
+			return s
+		}
+		num := func(k string) int64 {
+			f, _ := m[k].(float64)
+			return int64(f)
+		}
+		id := str("series_id")
+		ct := int(num("content_type"))
+		eps := int(num("episode_cnt"))
+		if id == "" || seen[id] || eps <= 0 || ct == 1002 || ct == 1007 {
+			continue
+		}
+		seen[id] = true
+		out = append(out, model.BookAdaptation{
+			SeriesID:     id,
+			Title:        str("title"),
+			Cover:        str("cover"),
+			ContentType:  ct,
+			EpisodeCount: eps,
+			Score:        str("score"),
+			PlayCount:    num("play_cnt"),
+			Vertical:     m["vertical"] == true,
+		})
 	}
 	return out, nil
 }

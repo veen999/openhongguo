@@ -169,6 +169,17 @@ const (
 	// series-review summary rides.
 	PathNovelCommentBook = "/reading/ugc/novel_comment/book/v1/"
 	PathNovelCommentItem = "/reading/ugc/novel_comment/item/v1/"
+	// PathNovelCommentBookDetail 是单条书评详情：data.comment 本体 +
+	// comment.reply_list 二级回复全量分页（offset/count，热度序，
+	// data.reply_count/has_more/next_offset）。service_id 必传（取
+	// 书评条目的 service_id，书评实测 2），缺失回 101003；
+	// 2026-12-25 匿名实测 110 条二级 50/页三页取全。
+	PathNovelCommentBookDetail = "/reading/ugc/novel_comment/book_detail/v1/"
+	// PathNovelReplyBookDetail 是锚定一条二级回复的三级全量分页：
+	// reply_id=二级 id（必传，缺失 101003），data.reply_list 平铺
+	// 全部三级（互回靠 reply_to_reply_id 指认，level 恒 2），
+	// 时间正序，data.count 为总数；同日实测 117 条取全。
+	PathNovelReplyBookDetail = "/reading/ugc/reply/book_detail/v1/"
 	// DefaultRankCell is the bookmall cell the 经典 channel serves for the
 	// ranking page (observed: algo 179 推荐榜).
 	DefaultRankCell = "7224069876808155173"

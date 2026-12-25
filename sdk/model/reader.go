@@ -145,16 +145,47 @@ type BookDirectory struct {
 	ItemListHit bool `json:"item_list_hit"`
 }
 
-// NovelCommentReply 是书评条目内嵌的回复预览（detail_reply_list 一条）。
+// NovelCommentReply 是一条小说评论回复：书评条目内嵌预览
+// （detail_reply_list）、二级全量列表（NovelBookCommentReplies）与
+// 三级全量列表（NovelBookReplyReplies）共用同一形状，2026-12-25
+// 匿名实测。CreateTimestamp 是 Unix 秒，UI 据此做相对时间分档。
+// ReplyCount 是该条下挂的三级回复数（服务端字段 reply_cnt；三级
+// 条目恒 0——三级之间互回仍平铺在同一三级列表里，靠
+// ReplyToReplyID 指认被回的那条，服务端 level 恒为 2 不区分）。
+// ReplyToCommentID 二级时是父书评 id、三级时是锚定的二级 id；
+// ReplyToReplyID 为 "0"/空表示直接回锚点，非空是被回的具体回复
+// id（其作者名服务端不下发，调用方按 id 在同列表/锚点里查）。
+// SubReplies 是服务端随二级条目下发的三级预览（sub_reply，
+// 实测至多 10 条、时间正序），全量走 NovelBookReplyReplies。
 type NovelCommentReply struct {
-	ID               string `json:"id"`
-	Text             string `json:"text"`
-	DiggCount        int64  `json:"digg_count"`
-	CreateTimestamp  int64  `json:"create_timestamp"`
-	UserID           string `json:"user_id,omitempty"`
-	UserName         string `json:"user_name,omitempty"`
-	UserAvatar       string `json:"user_avatar,omitempty"`
-	ReplyToCommentID string `json:"reply_to_comment_id,omitempty"`
+	ID               string              `json:"id"`
+	Text             string              `json:"text"`
+	DiggCount        int64               `json:"digg_count"`
+	ReplyCount       int64               `json:"reply_count"`
+	CreateTimestamp  int64               `json:"create_timestamp"`
+	UserID           string              `json:"user_id,omitempty"`
+	UserName         string              `json:"user_name,omitempty"`
+	UserAvatar       string              `json:"user_avatar,omitempty"`
+	Level            int                 `json:"level,omitempty"`
+	ServiceID        int                 `json:"service_id,omitempty"`
+	ReplyToCommentID string              `json:"reply_to_comment_id,omitempty"`
+	ReplyToReplyID   string              `json:"reply_to_reply_id,omitempty"`
+	SubReplies       []NovelCommentReply `json:"sub_replies,omitempty"`
+}
+
+// NovelReplyPage 是二级/三级回复全量列表的一页。翻页把
+// NextOffset 填回 NovelCommentReplyOptions.Offset；HasMore 为假即
+// 到底。Total 是该层总数（二级=data.reply_count，三级=
+// data.count），与父条目 ReplyCount 同口径。Items 已按
+// CreateTimestamp 正序（最新在最下）；但二级服务端分页是热度序，
+// 跨页拼全量后调用方须再对累计列表做一次全局正序排序（或按 id
+// 去重后排序）才能保证整列时间序——单页内正序不等于全列正序。
+// 三级服务端本身即时间正序分页，累计即正序。
+type NovelReplyPage struct {
+	Items      []NovelCommentReply `json:"items"`
+	Total      int64               `json:"total"`
+	HasMore    bool                `json:"has_more"`
+	NextOffset int                 `json:"next_offset"`
 }
 
 // NovelComment 是小说书评/章评一条（ugc/novel_comment/{book,item}/v1/，

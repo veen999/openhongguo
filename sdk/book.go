@@ -261,3 +261,100 @@ func (c *Client) novelComments(ctx context.Context, kind, path string, base [][2
 		c.clock().Sub(start).Milliseconds())
 	return page, nil
 }
+
+// NovelCommentReplyOptions 是二级/三级回复全量列表的一页请求。
+// Offset 是上一页给出的 NextOffset（首页 0）；Count <=0 时用 20
+// （服务端 50/页实测可取，热帖建议 50 减少往返）。ServiceID 取
+// 父条目的 ServiceID（书评实测 2、章评 4），服务端必传、缺失回
+// 101003；<=0 时按书评的 2 发送。
+type NovelCommentReplyOptions struct {
+	Offset    int `json:"offset"`
+	Count     int `json:"count"`
+	ServiceID int `json:"service_id"`
+}
+
+func (o NovelCommentReplyOptions) normalized() (offset, count, serviceID int) {
+	offset = o.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	count = o.Count
+	if count <= 0 {
+		count = 20
+	}
+	serviceID = o.ServiceID
+	if serviceID <= 0 {
+		serviceID = 2
+	}
+	return offset, count, serviceID
+}
+
+// NovelBookCommentReplies 加载一条书评的二级回复全量一页
+// （ugc/novel_comment/book_detail/v1/，2026-12-25 匿名实测：
+// 《序列：吃神者》一条 reply_count=110 的书评 50/页三页取全
+// 110/110）。条目带 ReplyCount（下挂三级数）与 SubReplies 三级
+// 预览（至多 10 条）。服务端热度序分页，返回页内已排时间正序
+// （最新在最下）；要整列时间序须翻完 HasMore 后对累计列表再做
+// 一次全局正序。commentID 是书评 id，opts.ServiceID 传该书评
+// 条目的 ServiceID。
+func (c *Client) NovelBookCommentReplies(ctx context.Context, bookID, commentID string, opts NovelCommentReplyOptions) (*model.NovelReplyPage, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.NovelReplyPage, error) {
+		if !validID(bookID) || !validID(commentID) {
+			return nil, fmt.Errorf("invalid book or comment ID")
+		}
+		return c.novelReplies(ctx, "book_comment_replies", protocol.PathNovelCommentBookDetail,
+			[][2]string{{"book_id", bookID}, {"comment_id", commentID}},
+			bookID, commentID, "", opts, protocol.ParseNovelCommentReplies)
+	})
+}
+
+// NovelBookReplyReplies 加载一条二级回复下挂的三级回复全量一页
+// （ugc/reply/book_detail/v1/，reply_id=二级 id 锚点；同日实测
+// 一条 reply_cnt=117 的二级三页取全 117/117）。三级平铺一列、
+// 服务端时间正序分页（累计即正序，最新在最下）；互回靠条目的
+// ReplyToReplyID 指认被回的那条（"0"=直接回锚点二级），被回者
+// 昵称服务端不下发，按 id 在本列表与锚点条目里查。commentID 是
+// 根书评 id，replyID 是二级回复 id。
+func (c *Client) NovelBookReplyReplies(ctx context.Context, bookID, commentID, replyID string, opts NovelCommentReplyOptions) (*model.NovelReplyPage, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.NovelReplyPage, error) {
+		if !validID(bookID) || !validID(commentID) || !validID(replyID) {
+			return nil, fmt.Errorf("invalid book, comment or reply ID")
+		}
+		return c.novelReplies(ctx, "book_reply_replies", protocol.PathNovelReplyBookDetail,
+			[][2]string{{"book_id", bookID}, {"comment_id", commentID},
+				{"group_id", bookID}, {"reply_id", replyID}},
+			bookID, commentID, replyID, opts, protocol.ParseNovelReplyReplies)
+	})
+}
+
+func (c *Client) novelReplies(ctx context.Context, kind, path string, base [][2]string,
+	bookID, commentID, replyID string, opts NovelCommentReplyOptions,
+	parse func([]byte) (*model.NovelReplyPage, error)) (*model.NovelReplyPage, error) {
+	start := c.clock()
+	p, err := c.ensureSearchGuest(ctx)
+	if err != nil {
+		return nil, err
+	}
+	offset, count, serviceID := opts.normalized()
+	pairs := append(append([][2]string{}, base...),
+		[2]string{"offset", strconv.Itoa(offset)},
+		[2]string{"count", strconv.Itoa(count)},
+		[2]string{"service_id", strconv.Itoa(serviceID)},
+	)
+	raw, err := c.novelGET(ctx, p, path, pairs)
+	if err != nil {
+		c.novelLogf("%s book=%s comment=%s reply=%s offset=%d err=%v cost_ms=%d",
+			kind, bookID, commentID, replyID, offset, err, c.clock().Sub(start).Milliseconds())
+		return nil, err
+	}
+	page, err := parse(raw)
+	if err != nil {
+		c.novelLogf("%s book=%s comment=%s reply=%s offset=%d err=%v cost_ms=%d",
+			kind, bookID, commentID, replyID, offset, err, c.clock().Sub(start).Milliseconds())
+		return nil, err
+	}
+	c.novelLogf("%s book=%s comment=%s reply=%s offset=%d items=%d total=%d has_more=%v next_offset=%d cost_ms=%d",
+		kind, bookID, commentID, replyID, offset, len(page.Items), page.Total, page.HasMore,
+		page.NextOffset, c.clock().Sub(start).Milliseconds())
+	return page, nil
+}

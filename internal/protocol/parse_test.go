@@ -1138,3 +1138,36 @@ func TestParsePlaybackVideoModelV5Flat(t *testing.T) {
 		t.Fatalf("protected=%v keyMaterial empty=%v", playback.Protected, playback.KeyMaterial == "")
 	}
 }
+
+// reply/list 解析：服务端最新在最上，解析层排时间正序；三级条目
+// 的 reply_to_* 与被回者昵称保留，二级 reply_to_user_info 为空
+// 对象时字段为空串。stat.reply_count 是下挂三级数。
+func TestParseReplyListSortsAndReplyTo(t *testing.T) {
+	raw := []byte(`{"code":0,"data":{"comment_list_info":{"cursor":"2","has_more":false,"total":97},"reply_list":[` +
+		`{"reply_id":"302","reply_to_comment_id":"100","reply_to_reply_id":"301",` +
+		`"reply_to_user_info":{"user_id":"9","base_info":{"user_name":"乙"}},` +
+		`"Common":{"create_timestamp":1798041617,"content":{"text":"三级"},"user_info":{"user_id":"7","base_info":{"user_name":"甲"}}},` +
+		`"stat":{"digg_count":2,"reply_count":0}},` +
+		`{"reply_id":"201","reply_to_comment_id":"100","reply_to_reply_id":"",` +
+		`"reply_to_user_info":{},` +
+		`"Common":{"create_timestamp":1796369587,"content":{"text":"二级"},"user_info":{"user_id":"8","base_info":{"user_name":"丁"}}},` +
+		`"stat":{"digg_count":3,"reply_count":16}}]}}`)
+	res, err := ParseReplyList(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Total != 97 || res.HasMore || res.Cursor != "2" || len(res.Items) != 2 {
+		t.Fatalf("res = %+v", res)
+	}
+	if res.Items[0].ID != "201" || res.Items[1].ID != "302" {
+		t.Fatalf("order = %s,%s want 201,302", res.Items[0].ID, res.Items[1].ID)
+	}
+	l2, l3 := res.Items[0], res.Items[1]
+	if l2.ReplyCount != 16 || l2.CreateTimestamp != 1796369587 || l2.ReplyToNickname != "" {
+		t.Fatalf("l2 = %+v", l2)
+	}
+	if l3.ReplyToCommentID != "100" || l3.ReplyToReplyID != "301" ||
+		l3.ReplyToUserID != "9" || l3.ReplyToNickname != "乙" || l3.CreateTimestamp != 1798041617 {
+		t.Fatalf("l3 = %+v", l3)
+	}
+}

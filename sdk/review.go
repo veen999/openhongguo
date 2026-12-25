@@ -67,6 +67,16 @@ type SeriesReviewReplyOptions struct {
 // comment_type=Book、group_id/book_id=剧 id、ref_comment_id=父剧评 id；
 // 2026-12-05 匿名实测）。响应形状与分集回复流相同，复用其解析；
 // 条目复用面板条目模型。翻页把返回的 Cursor 填回继续调用。
+//
+// 三级回复：commentID 传一条二级回复的 id 再调本方法即得其下挂
+// 三级全量（平铺一列，互回靠 ReplyToReplyID 指认、
+// ReplyToNickname 是被回者；2026-12-25 实测锚点 reply_count=16
+// 一页取全 16/16）。二级条目的 ReplyCount 是其三级数，>0 才有
+// 三级可展开。Total 是二级+三级合计（实测 97=37 二级+60 三级），
+// 不是本层条数，勿拿它当二级总数。服务端最新在最上（小页还会
+// 热度混排并与后续页重叠），返回页内已排时间正序（最新在最下）；
+// 跨页拼全量后须按 id 去重并再做一次全局正序。Count 建议 50
+// 一页取全常见热帖，减少混排重叠面。
 func (c *Client) SeriesReviewReplies(ctx context.Context, commentID, seriesID string, opts SeriesReviewReplyOptions) (*model.CommentPanelPage, error) {
 	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.CommentPanelPage, error) {
 		if !validID(commentID) {

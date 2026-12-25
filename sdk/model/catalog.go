@@ -542,18 +542,29 @@ type CommentPage struct {
 }
 
 // CommentPanelItem 是官方评论面板流里的一条评论：带评论 id、作者昵称与
-// 头像、点赞数、回复数与发布时间（Unix 秒）。与 CommentItem（弹幕流派生，
-// 无昵称/头像、服务端采样）是两条不同的流，见 Client.CommentPanelList。
+// 头像、点赞数、回复数与发布时间（CreateTimestamp，Unix 秒，UI 据此
+// 做相对时间分档）。与 CommentItem（弹幕流派生，无昵称/头像、服务端
+// 采样）是两条不同的流，见 Client.CommentPanelList。
+// 回复流条目（CommentReplyList / SeriesReviewReplies）另带被回指认：
+// ReplyToCommentID 是根评论 id，ReplyToReplyID 是被回的具体回复 id
+// （二级为空、三级非空，三级之间互回也平铺在同一三级列表），
+// ReplyToUserID/ReplyToNickname 是被回者（reply_to_user_info，
+// 二级为空对象故为空串）。ReplyCount 是该条下挂的下一层回复数，
+// >0 时可用本条 id 再调一次回复流取三级（见 SeriesReviewReplies）。
 type CommentPanelItem struct {
-	ID              string `json:"id"`
-	Text            string `json:"text"`
-	UserID          string `json:"user_id,omitempty"`
-	Nickname        string `json:"nickname,omitempty"`
-	Avatar          string `json:"avatar,omitempty"`
-	DiggCount       int64  `json:"digg_count,omitempty"`
-	ReplyCount      int64  `json:"reply_count,omitempty"`
-	CreateTimestamp int64  `json:"create_timestamp,omitempty"`
-	OffsetMs        int64  `json:"offset_ms,omitempty"`
+	ID               string `json:"id"`
+	Text             string `json:"text"`
+	UserID           string `json:"user_id,omitempty"`
+	Nickname         string `json:"nickname,omitempty"`
+	Avatar           string `json:"avatar,omitempty"`
+	DiggCount        int64  `json:"digg_count,omitempty"`
+	ReplyCount       int64  `json:"reply_count,omitempty"`
+	CreateTimestamp  int64  `json:"create_timestamp,omitempty"`
+	OffsetMs         int64  `json:"offset_ms,omitempty"`
+	ReplyToCommentID string `json:"reply_to_comment_id,omitempty"`
+	ReplyToReplyID   string `json:"reply_to_reply_id,omitempty"`
+	ReplyToUserID    string `json:"reply_to_user_id,omitempty"`
+	ReplyToNickname  string `json:"reply_to_nickname,omitempty"`
 }
 
 // CommentPanelPage 是评论面板流的一页。Cursor 传回
