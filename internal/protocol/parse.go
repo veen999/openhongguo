@@ -2464,9 +2464,7 @@ func ParseCommentList(raw []byte, startOffsetMs int64) (*CommentListResult, erro
 			List []struct {
 				Comment struct {
 					Common struct {
-						Content struct {
-							Text string `json:"text"`
-						} `json:"content"`
+						Content  commentContentWire `json:"content"`
 						UserInfo struct {
 							UserID flexString `json:"user_id"`
 						} `json:"user_info"`
@@ -2535,6 +2533,54 @@ type SeriesReviewListResult struct {
 	Page model.SeriesReviewPage
 }
 
+// commentContentWire 是 commentapi 条目 common.content 的线形：text 是
+// 正文（表情码如 [送花] 就嵌在正文里），image_data_list.image_data[]
+// 是附图/表情包贴纸（纯贴纸评论 text 为空、只有图，2026-12-25
+// probe-comment604 样本实测 3 条；web_uri 是 300 宽缩略图、
+// expand_web_url 与 web_url 是原图，都是签名 .heic）。同级的
+// text_exts 不是表情：实测是正文里的超链接跨度
+// （{s,e,text,tp,uri}，tp=4 是剧名搜索链接），不解析、不丢正文。
+type commentContentWire struct {
+	Text          string `json:"text"`
+	ImageDataList struct {
+		ImageData []struct {
+			WebURI       string    `json:"web_uri"`
+			WebURL       string    `json:"web_url"`
+			ExpandWebURL string    `json:"expand_web_url"`
+			Width        flexInt64 `json:"width"`
+			Height       flexInt64 `json:"height"`
+		} `json:"image_data"`
+	} `json:"image_data_list"`
+}
+
+// images 把 image_data[] 转成模型附图：缩略图优先 web_uri、原图优先
+// expand_web_url（其次 web_url），任一为空用另一个兜底；两链皆空的
+// 条目丢弃。无图返回 nil。
+func (c commentContentWire) images() []model.CommentImage {
+	var out []model.CommentImage
+	for _, im := range c.ImageDataList.ImageData {
+		thumb := httpsURL(im.WebURI)
+		full := httpsURL(im.ExpandWebURL)
+		if full == "" {
+			full = httpsURL(im.WebURL)
+		}
+		if thumb == "" {
+			thumb = full
+		}
+		if full == "" {
+			full = thumb
+		}
+		if thumb == "" {
+			continue
+		}
+		out = append(out, model.CommentImage{
+			URL: thumb, FullURL: full,
+			Width: int(im.Width), Height: int(im.Height),
+		})
+	}
+	return out
+}
+
 // ParsePanelCommentList parses one page of the panel comment stream.
 func ParsePanelCommentList(raw []byte) (*PanelCommentListResult, error) {
 	var env struct {
@@ -2544,11 +2590,9 @@ func ParsePanelCommentList(raw []byte) (*PanelCommentListResult, error) {
 				Comment struct {
 					ID     flexString `json:"comment_id"`
 					Common struct {
-						CreateTimestamp flexInt64 `json:"create_timestamp"`
-						Content         struct {
-							Text string `json:"text"`
-						} `json:"content"`
-						UserInfo struct {
+						CreateTimestamp flexInt64          `json:"create_timestamp"`
+						Content         commentContentWire `json:"content"`
+						UserInfo        struct {
 							UserID   flexString      `json:"user_id"`
 							BaseInfo json.RawMessage `json:"base_info"`
 						} `json:"user_info"`
@@ -2585,7 +2629,8 @@ func ParsePanelCommentList(raw []byte) (*PanelCommentListResult, error) {
 	out.Total = panelCommentTotal(env.Data.Info, env.Data.Extra, info.Cursor)
 	for _, row := range env.Data.List {
 		c := row.Comment
-		if c.Common.Content.Text == "" {
+		images := c.Common.Content.images()
+		if c.Common.Content.Text == "" && len(images) == 0 {
 			continue
 		}
 		nick, avatar := panelBaseInfo(c.Common.UserInfo.BaseInfo)
@@ -2599,6 +2644,7 @@ func ParsePanelCommentList(raw []byte) (*PanelCommentListResult, error) {
 			ReplyCount:      int64(c.Stat.ReplyCount),
 			CreateTimestamp: int64(c.Common.CreateTimestamp),
 			OffsetMs:        int64(c.Expand.OffsetTime),
+			Images:          images,
 		})
 	}
 	return out, nil
@@ -2612,10 +2658,10 @@ func ParsePanelCommentList(raw []byte) (*PanelCommentListResult, error) {
 // total. Items reuse the panel item model. Anchoring the same route on a
 // 二级 reply id returns its 三级 replies flat (互回靠 reply_to_reply_id
 // 指认、reply_to_user_info 带被回者；2026-12-25 剧评实测：二级 37 条
-// total=97=37+Σstat.reply_count，三级锚点 16/16 取全）。服务端回
-// 最新在最上（二级小页甚至热度混排且与后续页重叠），解析层统一按
-// create_timestamp 正序（最新在最下）；跨页拼全量后调用方须按 id
-// 去重并再做一次全局正序。
+// total=97=37+Σstat.reply_count，三级锚点 16/16 取全）。顺序
+// 原样保留上游 reply_list（服务端二级最新/热度优先、小页甚至
+// 热度混排且与后续页重叠，三级按其自身返回序），解析层不按
+// 时间重排；跨页拼全量后调用方只按 id 去重、保留首次位置。
 func ParseReplyList(raw []byte) (*PanelCommentListResult, error) {
 	var env struct {
 		Code flexString `json:"code"`
@@ -2626,11 +2672,9 @@ func ParseReplyList(raw []byte) (*PanelCommentListResult, error) {
 				ReplyToReplyID   flexString      `json:"reply_to_reply_id"`
 				ReplyToUserInfo  json.RawMessage `json:"reply_to_user_info"`
 				Common           struct {
-					CreateTimestamp flexInt64 `json:"create_timestamp"`
-					Content         struct {
-						Text string `json:"text"`
-					} `json:"content"`
-					UserInfo struct {
+					CreateTimestamp flexInt64          `json:"create_timestamp"`
+					Content         commentContentWire `json:"content"`
+					UserInfo        struct {
 						UserID   flexString      `json:"user_id"`
 						BaseInfo json.RawMessage `json:"base_info"`
 					} `json:"user_info"`
@@ -2658,7 +2702,8 @@ func ParseReplyList(raw []byte) (*PanelCommentListResult, error) {
 	out.HasMore = env.Data.Info.HasMore
 	out.Total = int(env.Data.Info.Total)
 	for _, row := range env.Data.List {
-		if row.Common.Content.Text == "" {
+		images := row.Common.Content.images()
+		if row.Common.Content.Text == "" && len(images) == 0 {
 			continue
 		}
 		nick, avatar := panelBaseInfo(row.Common.UserInfo.BaseInfo)
@@ -2676,14 +2721,9 @@ func ParseReplyList(raw []byte) (*PanelCommentListResult, error) {
 			ReplyToReplyID:   row.ReplyToReplyID.String(),
 			ReplyToUserID:    toUserID,
 			ReplyToNickname:  toNick,
+			Images:           images,
 		})
 	}
-	sort.SliceStable(out.Items, func(i, j int) bool {
-		if out.Items[i].CreateTimestamp != out.Items[j].CreateTimestamp {
-			return out.Items[i].CreateTimestamp < out.Items[j].CreateTimestamp
-		}
-		return out.Items[i].ID < out.Items[j].ID
-	})
 	return out, nil
 }
 
@@ -2768,11 +2808,9 @@ func ParseSeriesReviewList(raw []byte) (*SeriesReviewListResult, error) {
 				Comment struct {
 					ID     flexString `json:"comment_id"`
 					Common struct {
-						CreateTimestamp flexInt64 `json:"create_timestamp"`
-						Content         struct {
-							Text string `json:"text"`
-						} `json:"content"`
-						UserInfo struct {
+						CreateTimestamp flexInt64          `json:"create_timestamp"`
+						Content         commentContentWire `json:"content"`
+						UserInfo        struct {
 							UserID   flexString      `json:"user_id"`
 							BaseInfo json.RawMessage `json:"base_info"`
 							UserTag  json.RawMessage `json:"user_tag"`
@@ -2842,7 +2880,8 @@ func ParseSeriesReviewList(raw []byte) (*SeriesReviewListResult, error) {
 	}
 	for _, row := range env.Data.List {
 		c := row.Comment
-		if c.Common.Content.Text == "" {
+		images := c.Common.Content.images()
+		if c.Common.Content.Text == "" && len(images) == 0 {
 			continue
 		}
 		nick, avatar := panelBaseInfo(c.Common.UserInfo.BaseInfo)
@@ -2857,6 +2896,7 @@ func ParseSeriesReviewList(raw []byte) (*SeriesReviewListResult, error) {
 				DiggCount:       int64(c.Stat.DiggCount),
 				ReplyCount:      int64(c.Stat.ReplyCount),
 				CreateTimestamp: int64(c.Common.CreateTimestamp),
+				Images:          images,
 			},
 			Score:          float64(c.Expand.Score),
 			ScoreSuffix:    c.Expand.ScoreSuffixText,

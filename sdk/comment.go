@@ -120,12 +120,18 @@ type ReplyCommentOptions struct {
 }
 
 // CommentReplyList 加载一条评论的二级回复（官方 App 点「展开 N 条回复」
-// 时的请求）：专用 reply/list 路由、路径参数为父评论 id，body 是
+// 时的请求）；commentID 传一条二级回复的 id 再调本方法即得其下挂
+// 三级（平铺一列，互回靠 ReplyToReplyID 指认、ReplyToNickname 是
+// 被回者，二级条目的 ReplyCount 是其三级数）。专用 reply/list
+// 路由、路径参数为锚点 id，body 是
 // BizGetReplyListRequest 形状（comment_source=504
 // NovelItemReply、server_channel=18、comment_type=4、group_id=分集 id、
 // group_type=30、business_param 只带 book_id）。返回形状与面板流相同
-// （条目带昵称、头像、发布时间、点赞数），复用面板解析。翻页由调用方
-// 把返回的 Cursor 填回 ReplyCommentOptions 继续调用。
+// （条目带昵称、头像、发布时间、点赞数），复用面板解析。顺序
+// 原样保留上游（二级最新/热度优先分页、三级按其返回序），不按
+// 时间重排；跨页按返回先后拼接、只按 id 去重保留首次位置。
+// 逐页反转会分块倒挂、全局反转也不等于时间正序，都不做。
+// 翻页由调用方把返回的 Cursor 填回 ReplyCommentOptions 继续调用。
 func (c *Client) CommentReplyList(ctx context.Context, commentID, episodeID, seriesID string, opts ReplyCommentOptions) (*model.CommentPanelPage, error) {
 	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.CommentPanelPage, error) {
 		if !validID(commentID) {

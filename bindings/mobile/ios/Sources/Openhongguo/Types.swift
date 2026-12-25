@@ -575,6 +575,43 @@ public struct ChapterContent: Codable, Hashable, Sendable {
     }
 }
 
+/// CommentImage 是评论/剧评/书评里的一张附图（表情包贴纸或配图，官方
+/// SaaSComment 的 image_data）：URL 是列表展示用的缩略图（commentapi
+/// 的 image_data_list.image_data[].web_uri，300 宽；小说 ugc 的
+/// image_data[].web_uri / image_url[] 同口径），FullURL 是点开看大图
+/// 的原图（expand_web_url / expand_image_url[]，缺失时与 URL 相同）。
+/// 两者都是带签名的 .heic 链接（有过期时间），Width/Height 是原图
+/// 尺寸，服务端给了才填（小说 ugc 实测为 0）。纯贴纸评论正文为空、
+/// 只有 Images，调用方不能按 Text 为空丢弃整条。
+public struct CommentImage: Codable, Hashable, Sendable {
+    public var url: String
+    public var fullUrl: String
+    public var width: Int
+    public var height: Int
+
+    public init(url: String = "", fullUrl: String = "", width: Int = 0, height: Int = 0) {
+        self.url = url
+        self.fullUrl = fullUrl
+        self.width = width
+        self.height = height
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case url
+        case fullUrl = "full_url"
+        case width
+        case height
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        self.fullUrl = try c.decodeIfPresent(String.self, forKey: .fullUrl) ?? ""
+        self.width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 0
+        self.height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
+    }
+}
+
 /// CommentItem 是评论/弹幕一体流（comment_type 20）里的一条。
 /// Text 是正文，OffsetMs 是它在分集时间轴上的毫秒位置（弹幕形态），
 /// DiggCount 是点赞数（评论形态按它降序排列）。上游不下发昵称和头像，
@@ -647,8 +684,15 @@ public struct CommentPage: Codable, Hashable, Sendable {
 }
 
 /// CommentPanelItem 是官方评论面板流里的一条评论：带评论 id、作者昵称与
-/// 头像、点赞数、回复数与发布时间（Unix 秒）。与 CommentItem（弹幕流派生，
-/// 无昵称/头像、服务端采样）是两条不同的流，见 Client.CommentPanelList。
+/// 头像、点赞数、回复数与发布时间（CreateTimestamp，Unix 秒，UI 据此
+/// 做相对时间分档）。与 CommentItem（弹幕流派生，无昵称/头像、服务端
+/// 采样）是两条不同的流，见 Client.CommentPanelList。
+/// 回复流条目（CommentReplyList / SeriesReviewReplies）另带被回指认：
+/// ReplyToCommentID 是根评论 id，ReplyToReplyID 是被回的具体回复 id
+/// （二级为空、三级非空，三级之间互回也平铺在同一三级列表），
+/// ReplyToUserID/ReplyToNickname 是被回者（reply_to_user_info，
+/// 二级为空对象故为空串）。ReplyCount 是该条下挂的下一层回复数，
+/// >0 时可用本条 id 再调一次回复流取三级（见 SeriesReviewReplies）。
 public struct CommentPanelItem: Codable, Hashable, Sendable {
     public var id: String
     public var text: String
@@ -659,8 +703,15 @@ public struct CommentPanelItem: Codable, Hashable, Sendable {
     public var replyCount: Int
     public var createTimestamp: Int
     public var offsetMs: Int
+    public var replyToCommentId: String
+    public var replyToReplyId: String
+    public var replyToUserId: String
+    public var replyToNickname: String
+    /// Images 是附图/表情包贴纸（common.content.image_data_list），
+    /// 纯贴纸评论 Text 为空、只有这一项。
+    public var images: [CommentImage]
 
-    public init(id: String = "", text: String = "", userId: String = "", nickname: String = "", avatar: String = "", diggCount: Int = 0, replyCount: Int = 0, createTimestamp: Int = 0, offsetMs: Int = 0) {
+    public init(id: String = "", text: String = "", userId: String = "", nickname: String = "", avatar: String = "", diggCount: Int = 0, replyCount: Int = 0, createTimestamp: Int = 0, offsetMs: Int = 0, replyToCommentId: String = "", replyToReplyId: String = "", replyToUserId: String = "", replyToNickname: String = "", images: [CommentImage] = []) {
         self.id = id
         self.text = text
         self.userId = userId
@@ -670,6 +721,11 @@ public struct CommentPanelItem: Codable, Hashable, Sendable {
         self.replyCount = replyCount
         self.createTimestamp = createTimestamp
         self.offsetMs = offsetMs
+        self.replyToCommentId = replyToCommentId
+        self.replyToReplyId = replyToReplyId
+        self.replyToUserId = replyToUserId
+        self.replyToNickname = replyToNickname
+        self.images = images
     }
 
     enum CodingKeys: String, CodingKey {
@@ -682,6 +738,11 @@ public struct CommentPanelItem: Codable, Hashable, Sendable {
         case replyCount = "reply_count"
         case createTimestamp = "create_timestamp"
         case offsetMs = "offset_ms"
+        case replyToCommentId = "reply_to_comment_id"
+        case replyToReplyId = "reply_to_reply_id"
+        case replyToUserId = "reply_to_user_id"
+        case replyToNickname = "reply_to_nickname"
+        case images
     }
 
     public init(from decoder: Decoder) throws {
@@ -695,6 +756,11 @@ public struct CommentPanelItem: Codable, Hashable, Sendable {
         self.replyCount = try c.decodeIfPresent(Int.self, forKey: .replyCount) ?? 0
         self.createTimestamp = try c.decodeIfPresent(Int.self, forKey: .createTimestamp) ?? 0
         self.offsetMs = try c.decodeIfPresent(Int.self, forKey: .offsetMs) ?? 0
+        self.replyToCommentId = try c.decodeIfPresent(String.self, forKey: .replyToCommentId) ?? ""
+        self.replyToReplyId = try c.decodeIfPresent(String.self, forKey: .replyToReplyId) ?? ""
+        self.replyToUserId = try c.decodeIfPresent(String.self, forKey: .replyToUserId) ?? ""
+        self.replyToNickname = try c.decodeIfPresent(String.self, forKey: .replyToNickname) ?? ""
+        self.images = try c.decodeIfPresent([CommentImage].self, forKey: .images) ?? []
     }
 }
 
@@ -1770,8 +1836,11 @@ public struct NovelComment: Codable, Hashable, Sendable {
     public var level: Int
     public var serviceId: Int
     public var replies: [NovelCommentReply]
+    /// Images 是附图/表情包贴纸（条目顶层 image_data，另有平行的
+    /// image_url/expand_image_url 数组，2026-12-25 样本实测）。
+    public var images: [CommentImage]
 
-    public init(id: String = "", groupId: String = "", bookId: String = "", itemId: String = "", text: String = "", score: Double = 0, diggCount: Int = 0, replyCount: Int = 0, createTimestamp: Int = 0, userId: String = "", userName: String = "", userAvatar: String = "", level: Int = 0, serviceId: Int = 0, replies: [NovelCommentReply] = []) {
+    public init(id: String = "", groupId: String = "", bookId: String = "", itemId: String = "", text: String = "", score: Double = 0, diggCount: Int = 0, replyCount: Int = 0, createTimestamp: Int = 0, userId: String = "", userName: String = "", userAvatar: String = "", level: Int = 0, serviceId: Int = 0, replies: [NovelCommentReply] = [], images: [CommentImage] = []) {
         self.id = id
         self.groupId = groupId
         self.bookId = bookId
@@ -1787,6 +1856,7 @@ public struct NovelComment: Codable, Hashable, Sendable {
         self.level = level
         self.serviceId = serviceId
         self.replies = replies
+        self.images = images
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1805,6 +1875,7 @@ public struct NovelComment: Codable, Hashable, Sendable {
         case level
         case serviceId = "service_id"
         case replies
+        case images
     }
 
     public init(from decoder: Decoder) throws {
@@ -1824,6 +1895,7 @@ public struct NovelComment: Codable, Hashable, Sendable {
         self.level = try c.decodeIfPresent(Int.self, forKey: .level) ?? 0
         self.serviceId = try c.decodeIfPresent(Int.self, forKey: .serviceId) ?? 0
         self.replies = try c.decodeIfPresent([NovelCommentReply].self, forKey: .replies) ?? []
+        self.images = try c.decodeIfPresent([CommentImage].self, forKey: .images) ?? []
     }
 }
 
@@ -1867,37 +1939,68 @@ public struct NovelCommentPage: Codable, Hashable, Sendable {
     }
 }
 
-/// NovelCommentReply 是书评条目内嵌的回复预览（detail_reply_list 一条）。
+/// NovelCommentReply 是一条小说评论回复：书评条目内嵌预览
+/// （detail_reply_list）、二级全量列表（NovelBookCommentReplies）与
+/// 三级全量列表（NovelBookReplyReplies）共用同一形状，2026-12-25
+/// 匿名实测。CreateTimestamp 是 Unix 秒，UI 据此做相对时间分档。
+/// ReplyCount 是该条下挂的三级回复数（服务端字段 reply_cnt；三级
+/// 条目恒 0——三级之间互回仍平铺在同一三级列表里，靠
+/// ReplyToReplyID 指认被回的那条，服务端 level 恒为 2 不区分）。
+/// ReplyToCommentID 二级时是父书评 id、三级时是锚定的二级 id；
+/// ReplyToReplyID 为 "0"/空表示直接回锚点，非空是被回的具体回复
+/// id（其作者名服务端不下发，调用方按 id 在同列表/锚点里查）。
+/// SubReplies 是服务端随二级条目下发的三级预览（sub_reply，
+/// 实测至多 10 条，顺序原样保留上游），全量走 NovelBookReplyReplies。
 public struct NovelCommentReply: Codable, Hashable, Sendable {
     public var id: String
     public var text: String
     public var diggCount: Int
+    public var replyCount: Int
     public var createTimestamp: Int
     public var userId: String
     public var userName: String
     public var userAvatar: String
+    public var level: Int
+    public var serviceId: Int
     public var replyToCommentId: String
+    public var replyToReplyId: String
+    public var subReplies: [NovelCommentReply]
+    /// Images 是附图/表情包贴纸（条目顶层 image_data/image_url），
+    /// 纯贴纸回复 Text 为空、只有这一项。
+    public var images: [CommentImage]
 
-    public init(id: String = "", text: String = "", diggCount: Int = 0, createTimestamp: Int = 0, userId: String = "", userName: String = "", userAvatar: String = "", replyToCommentId: String = "") {
+    public init(id: String = "", text: String = "", diggCount: Int = 0, replyCount: Int = 0, createTimestamp: Int = 0, userId: String = "", userName: String = "", userAvatar: String = "", level: Int = 0, serviceId: Int = 0, replyToCommentId: String = "", replyToReplyId: String = "", subReplies: [NovelCommentReply] = [], images: [CommentImage] = []) {
         self.id = id
         self.text = text
         self.diggCount = diggCount
+        self.replyCount = replyCount
         self.createTimestamp = createTimestamp
         self.userId = userId
         self.userName = userName
         self.userAvatar = userAvatar
+        self.level = level
+        self.serviceId = serviceId
         self.replyToCommentId = replyToCommentId
+        self.replyToReplyId = replyToReplyId
+        self.subReplies = subReplies
+        self.images = images
     }
 
     enum CodingKeys: String, CodingKey {
         case id
         case text
         case diggCount = "digg_count"
+        case replyCount = "reply_count"
         case createTimestamp = "create_timestamp"
         case userId = "user_id"
         case userName = "user_name"
         case userAvatar = "user_avatar"
+        case level
+        case serviceId = "service_id"
         case replyToCommentId = "reply_to_comment_id"
+        case replyToReplyId = "reply_to_reply_id"
+        case subReplies = "sub_replies"
+        case images
     }
 
     public init(from decoder: Decoder) throws {
@@ -1905,11 +2008,55 @@ public struct NovelCommentReply: Codable, Hashable, Sendable {
         self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         self.diggCount = try c.decodeIfPresent(Int.self, forKey: .diggCount) ?? 0
+        self.replyCount = try c.decodeIfPresent(Int.self, forKey: .replyCount) ?? 0
         self.createTimestamp = try c.decodeIfPresent(Int.self, forKey: .createTimestamp) ?? 0
         self.userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
         self.userName = try c.decodeIfPresent(String.self, forKey: .userName) ?? ""
         self.userAvatar = try c.decodeIfPresent(String.self, forKey: .userAvatar) ?? ""
+        self.level = try c.decodeIfPresent(Int.self, forKey: .level) ?? 0
+        self.serviceId = try c.decodeIfPresent(Int.self, forKey: .serviceId) ?? 0
         self.replyToCommentId = try c.decodeIfPresent(String.self, forKey: .replyToCommentId) ?? ""
+        self.replyToReplyId = try c.decodeIfPresent(String.self, forKey: .replyToReplyId) ?? ""
+        self.subReplies = try c.decodeIfPresent([NovelCommentReply].self, forKey: .subReplies) ?? []
+        self.images = try c.decodeIfPresent([CommentImage].self, forKey: .images) ?? []
+    }
+}
+
+/// NovelReplyPage 是二级/三级回复全量列表的一页。翻页把
+/// NextOffset 填回 NovelCommentReplyOptions.Offset；HasMore 为假即
+/// 到底。Total 是该层总数（二级=data.reply_count，三级=
+/// data.count），与父条目 ReplyCount 同口径。Items 顺序原样
+/// 保留上游（二级热度序分页、三级服务端时间正序分页），解析层
+/// 不重排；跨页拼全量按返回先后拼接、只按 id 去重保留首次
+/// 位置。注意逐页反转≠全局倒序：每页单独反转再拼接会在页
+/// 边界形成分块倒挂；全局反转上游序也不等于时间正序（热度
+/// 混排），两者都不做。
+public struct NovelReplyPage: Codable, Hashable, Sendable {
+    public var items: [NovelCommentReply]
+    public var total: Int
+    public var hasMore: Bool
+    public var nextOffset: Int
+
+    public init(items: [NovelCommentReply] = [], total: Int = 0, hasMore: Bool = false, nextOffset: Int = 0) {
+        self.items = items
+        self.total = total
+        self.hasMore = hasMore
+        self.nextOffset = nextOffset
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case items
+        case total
+        case hasMore = "has_more"
+        case nextOffset = "next_offset"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.items = try c.decodeIfPresent([NovelCommentReply].self, forKey: .items) ?? []
+        self.total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
+        self.hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore) ?? false
+        self.nextOffset = try c.decodeIfPresent(Int.self, forKey: .nextOffset) ?? 0
     }
 }
 
@@ -2817,6 +2964,13 @@ public struct SeriesReviewItem: Codable, Hashable, Sendable {
     public var replyCount: Int
     public var createTimestamp: Int
     public var offsetMs: Int
+    public var replyToCommentId: String
+    public var replyToReplyId: String
+    public var replyToUserId: String
+    public var replyToNickname: String
+    /// Images 是附图/表情包贴纸（common.content.image_data_list），
+    /// 纯贴纸评论 Text 为空、只有这一项。
+    public var images: [CommentImage]
     public var score: Double
     public var scoreSuffix: String
     public var userTitle: String
@@ -2824,7 +2978,7 @@ public struct SeriesReviewItem: Codable, Hashable, Sendable {
     public var userTitleBg: String
     public var vipIcon: String
 
-    public init(id: String = "", text: String = "", userId: String = "", nickname: String = "", avatar: String = "", diggCount: Int = 0, replyCount: Int = 0, createTimestamp: Int = 0, offsetMs: Int = 0, score: Double = 0, scoreSuffix: String = "", userTitle: String = "", userTitleColor: String = "", userTitleBg: String = "", vipIcon: String = "") {
+    public init(id: String = "", text: String = "", userId: String = "", nickname: String = "", avatar: String = "", diggCount: Int = 0, replyCount: Int = 0, createTimestamp: Int = 0, offsetMs: Int = 0, replyToCommentId: String = "", replyToReplyId: String = "", replyToUserId: String = "", replyToNickname: String = "", images: [CommentImage] = [], score: Double = 0, scoreSuffix: String = "", userTitle: String = "", userTitleColor: String = "", userTitleBg: String = "", vipIcon: String = "") {
         self.id = id
         self.text = text
         self.userId = userId
@@ -2834,6 +2988,11 @@ public struct SeriesReviewItem: Codable, Hashable, Sendable {
         self.replyCount = replyCount
         self.createTimestamp = createTimestamp
         self.offsetMs = offsetMs
+        self.replyToCommentId = replyToCommentId
+        self.replyToReplyId = replyToReplyId
+        self.replyToUserId = replyToUserId
+        self.replyToNickname = replyToNickname
+        self.images = images
         self.score = score
         self.scoreSuffix = scoreSuffix
         self.userTitle = userTitle
@@ -2852,6 +3011,11 @@ public struct SeriesReviewItem: Codable, Hashable, Sendable {
         case replyCount = "reply_count"
         case createTimestamp = "create_timestamp"
         case offsetMs = "offset_ms"
+        case replyToCommentId = "reply_to_comment_id"
+        case replyToReplyId = "reply_to_reply_id"
+        case replyToUserId = "reply_to_user_id"
+        case replyToNickname = "reply_to_nickname"
+        case images
         case score
         case scoreSuffix = "score_suffix"
         case userTitle = "user_title"
@@ -2871,6 +3035,11 @@ public struct SeriesReviewItem: Codable, Hashable, Sendable {
         self.replyCount = try c.decodeIfPresent(Int.self, forKey: .replyCount) ?? 0
         self.createTimestamp = try c.decodeIfPresent(Int.self, forKey: .createTimestamp) ?? 0
         self.offsetMs = try c.decodeIfPresent(Int.self, forKey: .offsetMs) ?? 0
+        self.replyToCommentId = try c.decodeIfPresent(String.self, forKey: .replyToCommentId) ?? ""
+        self.replyToReplyId = try c.decodeIfPresent(String.self, forKey: .replyToReplyId) ?? ""
+        self.replyToUserId = try c.decodeIfPresent(String.self, forKey: .replyToUserId) ?? ""
+        self.replyToNickname = try c.decodeIfPresent(String.self, forKey: .replyToNickname) ?? ""
+        self.images = try c.decodeIfPresent([CommentImage].self, forKey: .images) ?? []
         self.score = try c.decodeIfPresent(Double.self, forKey: .score) ?? 0
         self.scoreSuffix = try c.decodeIfPresent(String.self, forKey: .scoreSuffix) ?? ""
         self.userTitle = try c.decodeIfPresent(String.self, forKey: .userTitle) ?? ""
@@ -3666,5 +3835,28 @@ public struct NovelCommentOptions: Encodable, Hashable, Sendable {
     public init(offset: Int? = nil, count: Int? = nil) {
         self.offset = offset
         self.count = count
+    }
+}
+
+/// NovelCommentReplyOptions 是二级/三级回复全量列表的一页请求。
+/// Offset 是上一页给出的 NextOffset（首页 0）；Count <=0 时用 20
+/// （服务端 50/页实测可取，热帖建议 50 减少往返）。ServiceID 取
+/// 父条目的 ServiceID（书评实测 2、章评 4），服务端必传、缺失回
+/// 101003；<=0 时按书评的 2 发送。
+public struct NovelCommentReplyOptions: Encodable, Hashable, Sendable {
+    public var offset: Int?
+    public var count: Int?
+    public var serviceId: Int?
+
+    public init(offset: Int? = nil, count: Int? = nil, serviceId: Int? = nil) {
+        self.offset = offset
+        self.count = count
+        self.serviceId = serviceId
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case offset
+        case count
+        case serviceId = "service_id"
     }
 }

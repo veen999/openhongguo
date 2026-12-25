@@ -73,9 +73,10 @@ type SeriesReviewReplyOptions struct {
 // ReplyToNickname 是被回者；2026-12-25 实测锚点 reply_count=16
 // 一页取全 16/16）。二级条目的 ReplyCount 是其三级数，>0 才有
 // 三级可展开。Total 是二级+三级合计（实测 97=37 二级+60 三级），
-// 不是本层条数，勿拿它当二级总数。服务端最新在最上（小页还会
-// 热度混排并与后续页重叠），返回页内已排时间正序（最新在最下）；
-// 跨页拼全量后须按 id 去重并再做一次全局正序。Count 建议 50
+// 不是本层条数，勿拿它当二级总数。顺序原样保留上游（服务端
+// 最新/热度优先，小页热度混排并与后续页重叠），不按时间重排；
+// 跨页拼全量按返回先后拼接、只按 id 去重保留首次位置。逐页
+// 反转会分块倒挂、全局反转也不等于时间正序，都不做。Count 建议 50
 // 一页取全常见热帖，减少混排重叠面。
 func (c *Client) SeriesReviewReplies(ctx context.Context, commentID, seriesID string, opts SeriesReviewReplyOptions) (*model.CommentPanelPage, error) {
 	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.CommentPanelPage, error) {

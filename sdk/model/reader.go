@@ -156,7 +156,7 @@ type BookDirectory struct {
 // ReplyToReplyID 为 "0"/空表示直接回锚点，非空是被回的具体回复
 // id（其作者名服务端不下发，调用方按 id 在同列表/锚点里查）。
 // SubReplies 是服务端随二级条目下发的三级预览（sub_reply，
-// 实测至多 10 条、时间正序），全量走 NovelBookReplyReplies。
+// 实测至多 10 条，顺序原样保留上游），全量走 NovelBookReplyReplies。
 type NovelCommentReply struct {
 	ID               string              `json:"id"`
 	Text             string              `json:"text"`
@@ -171,16 +171,20 @@ type NovelCommentReply struct {
 	ReplyToCommentID string              `json:"reply_to_comment_id,omitempty"`
 	ReplyToReplyID   string              `json:"reply_to_reply_id,omitempty"`
 	SubReplies       []NovelCommentReply `json:"sub_replies,omitempty"`
+	// Images 是附图/表情包贴纸（条目顶层 image_data/image_url），
+	// 纯贴纸回复 Text 为空、只有这一项。
+	Images []CommentImage `json:"images,omitempty"`
 }
 
 // NovelReplyPage 是二级/三级回复全量列表的一页。翻页把
 // NextOffset 填回 NovelCommentReplyOptions.Offset；HasMore 为假即
 // 到底。Total 是该层总数（二级=data.reply_count，三级=
-// data.count），与父条目 ReplyCount 同口径。Items 已按
-// CreateTimestamp 正序（最新在最下）；但二级服务端分页是热度序，
-// 跨页拼全量后调用方须再对累计列表做一次全局正序排序（或按 id
-// 去重后排序）才能保证整列时间序——单页内正序不等于全列正序。
-// 三级服务端本身即时间正序分页，累计即正序。
+// data.count），与父条目 ReplyCount 同口径。Items 顺序原样
+// 保留上游（二级热度序分页、三级服务端时间正序分页），解析层
+// 不重排；跨页拼全量按返回先后拼接、只按 id 去重保留首次
+// 位置。注意逐页反转≠全局倒序：每页单独反转再拼接会在页
+// 边界形成分块倒挂；全局反转上游序也不等于时间正序（热度
+// 混排），两者都不做。
 type NovelReplyPage struct {
 	Items      []NovelCommentReply `json:"items"`
 	Total      int64               `json:"total"`
@@ -207,6 +211,9 @@ type NovelComment struct {
 	Level           int                 `json:"level"`
 	ServiceID       int                 `json:"service_id"`
 	Replies         []NovelCommentReply `json:"replies,omitempty"`
+	// Images 是附图/表情包贴纸（条目顶层 image_data，另有平行的
+	// image_url/expand_image_url 数组，2026-12-25 样本实测）。
+	Images []CommentImage `json:"images,omitempty"`
 }
 
 // NovelCommentPage 是书评/章评一页。翻页把 NextOffset 填回

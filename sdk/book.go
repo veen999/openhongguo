@@ -293,9 +293,9 @@ func (o NovelCommentReplyOptions) normalized() (offset, count, serviceID int) {
 // （ugc/novel_comment/book_detail/v1/，2026-12-25 匿名实测：
 // 《序列：吃神者》一条 reply_count=110 的书评 50/页三页取全
 // 110/110）。条目带 ReplyCount（下挂三级数）与 SubReplies 三级
-// 预览（至多 10 条）。服务端热度序分页，返回页内已排时间正序
-// （最新在最下）；要整列时间序须翻完 HasMore 后对累计列表再做
-// 一次全局正序。commentID 是书评 id，opts.ServiceID 传该书评
+// 预览（至多 10 条）。服务端热度序分页，顺序原样保留上游
+// 不重排；跨页按返回先后拼接、只按 id 去重保留首次位置。
+// commentID 是书评 id，opts.ServiceID 传该书评
 // 条目的 ServiceID。
 func (c *Client) NovelBookCommentReplies(ctx context.Context, bookID, commentID string, opts NovelCommentReplyOptions) (*model.NovelReplyPage, error) {
 	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) (*model.NovelReplyPage, error) {
@@ -311,7 +311,7 @@ func (c *Client) NovelBookCommentReplies(ctx context.Context, bookID, commentID 
 // NovelBookReplyReplies 加载一条二级回复下挂的三级回复全量一页
 // （ugc/reply/book_detail/v1/，reply_id=二级 id 锚点；同日实测
 // 一条 reply_cnt=117 的二级三页取全 117/117）。三级平铺一列、
-// 服务端时间正序分页（累计即正序，最新在最下）；互回靠条目的
+// 服务端时间正序分页，顺序原样保留上游；互回靠条目的
 // ReplyToReplyID 指认被回的那条（"0"=直接回锚点二级），被回者
 // 昵称服务端不下发，按 id 在本列表与锚点条目里查。commentID 是
 // 根书评 id，replyID 是二级回复 id。

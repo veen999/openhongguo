@@ -511,6 +511,41 @@ data class ChapterContent(
 }
 
 /**
+ * CommentImage 是评论/剧评/书评里的一张附图（表情包贴纸或配图，官方
+ * SaaSComment 的 image_data）：URL 是列表展示用的缩略图（commentapi
+ * 的 image_data_list.image_data[].web_uri，300 宽；小说 ugc 的
+ * image_data[].web_uri / image_url[] 同口径），FullURL 是点开看大图
+ * 的原图（expand_web_url / expand_image_url[]，缺失时与 URL 相同）。
+ * 两者都是带签名的 .heic 链接（有过期时间），Width/Height 是原图
+ * 尺寸，服务端给了才填（小说 ugc 实测为 0）。纯贴纸评论正文为空、
+ * 只有 Images，调用方不能按 Text 为空丢弃整条。
+ */
+data class CommentImage(
+    val url: String = "",
+    val fullUrl: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("url", url)
+        put("full_url", fullUrl)
+        put("width", width)
+        put("height", height)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): CommentImage = CommentImage(
+            url = o.opt("url").asString(),
+            fullUrl = o.opt("full_url").asString(),
+            width = o.opt("width").asInt(),
+            height = o.opt("height").asInt(),
+        )
+    }
+}
+
+/**
  * CommentItem 是评论/弹幕一体流（comment_type 20）里的一条。
  * Text 是正文，OffsetMs 是它在分集时间轴上的毫秒位置（弹幕形态），
  * DiggCount 是点赞数（评论形态按它降序排列）。上游不下发昵称和头像，
@@ -578,8 +613,15 @@ data class CommentPage(
 
 /**
  * CommentPanelItem 是官方评论面板流里的一条评论：带评论 id、作者昵称与
- * 头像、点赞数、回复数与发布时间（Unix 秒）。与 CommentItem（弹幕流派生，
- * 无昵称/头像、服务端采样）是两条不同的流，见 Client.CommentPanelList。
+ * 头像、点赞数、回复数与发布时间（CreateTimestamp，Unix 秒，UI 据此
+ * 做相对时间分档）。与 CommentItem（弹幕流派生，无昵称/头像、服务端
+ * 采样）是两条不同的流，见 Client.CommentPanelList。
+ * 回复流条目（CommentReplyList / SeriesReviewReplies）另带被回指认：
+ * ReplyToCommentID 是根评论 id，ReplyToReplyID 是被回的具体回复 id
+ * （二级为空、三级非空，三级之间互回也平铺在同一三级列表），
+ * ReplyToUserID/ReplyToNickname 是被回者（reply_to_user_info，
+ * 二级为空对象故为空串）。ReplyCount 是该条下挂的下一层回复数，
+ * >0 时可用本条 id 再调一次回复流取三级（见 SeriesReviewReplies）。
  */
 data class CommentPanelItem(
     val id: String = "",
@@ -591,6 +633,15 @@ data class CommentPanelItem(
     val replyCount: Long = 0L,
     val createTimestamp: Long = 0L,
     val offsetMs: Long = 0L,
+    val replyToCommentId: String = "",
+    val replyToReplyId: String = "",
+    val replyToUserId: String = "",
+    val replyToNickname: String = "",
+    /**
+     * Images 是附图/表情包贴纸（common.content.image_data_list），
+     * 纯贴纸评论 Text 为空、只有这一项。
+     */
+    val images: List<CommentImage> = emptyList(),
 ) {
     /** 编码成与 Go SDK 相同的 JSON。 */
     fun toJson(): JSONObject = JSONObject().apply {
@@ -603,6 +654,11 @@ data class CommentPanelItem(
         put("reply_count", replyCount)
         put("create_timestamp", createTimestamp)
         put("offset_ms", offsetMs)
+        put("reply_to_comment_id", replyToCommentId)
+        put("reply_to_reply_id", replyToReplyId)
+        put("reply_to_user_id", replyToUserId)
+        put("reply_to_nickname", replyToNickname)
+        put("images", JSONArray(images.map { it.toJson() }))
     }
 
     companion object {
@@ -617,6 +673,11 @@ data class CommentPanelItem(
             replyCount = o.opt("reply_count").asLong(),
             createTimestamp = o.opt("create_timestamp").asLong(),
             offsetMs = o.opt("offset_ms").asLong(),
+            replyToCommentId = o.opt("reply_to_comment_id").asString(),
+            replyToReplyId = o.opt("reply_to_reply_id").asString(),
+            replyToUserId = o.opt("reply_to_user_id").asString(),
+            replyToNickname = o.opt("reply_to_nickname").asString(),
+            images = o.opt("images").asList { CommentImage.fromJson(it.asObject()) },
         )
     }
 }
@@ -1606,6 +1667,11 @@ data class NovelComment(
     val level: Int = 0,
     val serviceId: Int = 0,
     val replies: List<NovelCommentReply> = emptyList(),
+    /**
+     * Images 是附图/表情包贴纸（条目顶层 image_data，另有平行的
+     * image_url/expand_image_url 数组，2026-12-25 样本实测）。
+     */
+    val images: List<CommentImage> = emptyList(),
 ) {
     /** 编码成与 Go SDK 相同的 JSON。 */
     fun toJson(): JSONObject = JSONObject().apply {
@@ -1624,6 +1690,7 @@ data class NovelComment(
         put("level", level)
         put("service_id", serviceId)
         put("replies", JSONArray(replies.map { it.toJson() }))
+        put("images", JSONArray(images.map { it.toJson() }))
     }
 
     companion object {
@@ -1644,6 +1711,7 @@ data class NovelComment(
             level = o.opt("level").asInt(),
             serviceId = o.opt("service_id").asInt(),
             replies = o.opt("replies").asList { NovelCommentReply.fromJson(it.asObject()) },
+            images = o.opt("images").asList { CommentImage.fromJson(it.asObject()) },
         )
     }
 }
@@ -1684,27 +1752,56 @@ data class NovelCommentPage(
     }
 }
 
-/** NovelCommentReply 是书评条目内嵌的回复预览（detail_reply_list 一条）。 */
+/**
+ * NovelCommentReply 是一条小说评论回复：书评条目内嵌预览
+ * （detail_reply_list）、二级全量列表（NovelBookCommentReplies）与
+ * 三级全量列表（NovelBookReplyReplies）共用同一形状，2026-12-25
+ * 匿名实测。CreateTimestamp 是 Unix 秒，UI 据此做相对时间分档。
+ * ReplyCount 是该条下挂的三级回复数（服务端字段 reply_cnt；三级
+ * 条目恒 0——三级之间互回仍平铺在同一三级列表里，靠
+ * ReplyToReplyID 指认被回的那条，服务端 level 恒为 2 不区分）。
+ * ReplyToCommentID 二级时是父书评 id、三级时是锚定的二级 id；
+ * ReplyToReplyID 为 "0"/空表示直接回锚点，非空是被回的具体回复
+ * id（其作者名服务端不下发，调用方按 id 在同列表/锚点里查）。
+ * SubReplies 是服务端随二级条目下发的三级预览（sub_reply，
+ * 实测至多 10 条，顺序原样保留上游），全量走 NovelBookReplyReplies。
+ */
 data class NovelCommentReply(
     val id: String = "",
     val text: String = "",
     val diggCount: Long = 0L,
+    val replyCount: Long = 0L,
     val createTimestamp: Long = 0L,
     val userId: String = "",
     val userName: String = "",
     val userAvatar: String = "",
+    val level: Int = 0,
+    val serviceId: Int = 0,
     val replyToCommentId: String = "",
+    val replyToReplyId: String = "",
+    val subReplies: List<NovelCommentReply> = emptyList(),
+    /**
+     * Images 是附图/表情包贴纸（条目顶层 image_data/image_url），
+     * 纯贴纸回复 Text 为空、只有这一项。
+     */
+    val images: List<CommentImage> = emptyList(),
 ) {
     /** 编码成与 Go SDK 相同的 JSON。 */
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("text", text)
         put("digg_count", diggCount)
+        put("reply_count", replyCount)
         put("create_timestamp", createTimestamp)
         put("user_id", userId)
         put("user_name", userName)
         put("user_avatar", userAvatar)
+        put("level", level)
+        put("service_id", serviceId)
         put("reply_to_comment_id", replyToCommentId)
+        put("reply_to_reply_id", replyToReplyId)
+        put("sub_replies", JSONArray(subReplies.map { it.toJson() }))
+        put("images", JSONArray(images.map { it.toJson() }))
     }
 
     companion object {
@@ -1713,11 +1810,53 @@ data class NovelCommentReply(
             id = o.opt("id").asString(),
             text = o.opt("text").asString(),
             diggCount = o.opt("digg_count").asLong(),
+            replyCount = o.opt("reply_count").asLong(),
             createTimestamp = o.opt("create_timestamp").asLong(),
             userId = o.opt("user_id").asString(),
             userName = o.opt("user_name").asString(),
             userAvatar = o.opt("user_avatar").asString(),
+            level = o.opt("level").asInt(),
+            serviceId = o.opt("service_id").asInt(),
             replyToCommentId = o.opt("reply_to_comment_id").asString(),
+            replyToReplyId = o.opt("reply_to_reply_id").asString(),
+            subReplies = o.opt("sub_replies").asList { NovelCommentReply.fromJson(it.asObject()) },
+            images = o.opt("images").asList { CommentImage.fromJson(it.asObject()) },
+        )
+    }
+}
+
+/**
+ * NovelReplyPage 是二级/三级回复全量列表的一页。翻页把
+ * NextOffset 填回 NovelCommentReplyOptions.Offset；HasMore 为假即
+ * 到底。Total 是该层总数（二级=data.reply_count，三级=
+ * data.count），与父条目 ReplyCount 同口径。Items 顺序原样
+ * 保留上游（二级热度序分页、三级服务端时间正序分页），解析层
+ * 不重排；跨页拼全量按返回先后拼接、只按 id 去重保留首次
+ * 位置。注意逐页反转≠全局倒序：每页单独反转再拼接会在页
+ * 边界形成分块倒挂；全局反转上游序也不等于时间正序（热度
+ * 混排），两者都不做。
+ */
+data class NovelReplyPage(
+    val items: List<NovelCommentReply> = emptyList(),
+    val total: Long = 0L,
+    val hasMore: Boolean = false,
+    val nextOffset: Int = 0,
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("items", JSONArray(items.map { it.toJson() }))
+        put("total", total)
+        put("has_more", hasMore)
+        put("next_offset", nextOffset)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): NovelReplyPage = NovelReplyPage(
+            items = o.opt("items").asList { NovelCommentReply.fromJson(it.asObject()) },
+            total = o.opt("total").asLong(),
+            hasMore = o.opt("has_more").asBoolean(),
+            nextOffset = o.opt("next_offset").asInt(),
         )
     }
 }
@@ -2530,6 +2669,15 @@ data class SeriesReviewItem(
     val replyCount: Long = 0L,
     val createTimestamp: Long = 0L,
     val offsetMs: Long = 0L,
+    val replyToCommentId: String = "",
+    val replyToReplyId: String = "",
+    val replyToUserId: String = "",
+    val replyToNickname: String = "",
+    /**
+     * Images 是附图/表情包贴纸（common.content.image_data_list），
+     * 纯贴纸评论 Text 为空、只有这一项。
+     */
+    val images: List<CommentImage> = emptyList(),
     val score: Double = 0.0,
     val scoreSuffix: String = "",
     val userTitle: String = "",
@@ -2548,6 +2696,11 @@ data class SeriesReviewItem(
         put("reply_count", replyCount)
         put("create_timestamp", createTimestamp)
         put("offset_ms", offsetMs)
+        put("reply_to_comment_id", replyToCommentId)
+        put("reply_to_reply_id", replyToReplyId)
+        put("reply_to_user_id", replyToUserId)
+        put("reply_to_nickname", replyToNickname)
+        put("images", JSONArray(images.map { it.toJson() }))
         put("score", score)
         put("score_suffix", scoreSuffix)
         put("user_title", userTitle)
@@ -2568,6 +2721,11 @@ data class SeriesReviewItem(
             replyCount = o.opt("reply_count").asLong(),
             createTimestamp = o.opt("create_timestamp").asLong(),
             offsetMs = o.opt("offset_ms").asLong(),
+            replyToCommentId = o.opt("reply_to_comment_id").asString(),
+            replyToReplyId = o.opt("reply_to_reply_id").asString(),
+            replyToUserId = o.opt("reply_to_user_id").asString(),
+            replyToNickname = o.opt("reply_to_nickname").asString(),
+            images = o.opt("images").asList { CommentImage.fromJson(it.asObject()) },
             score = o.opt("score").asDouble(),
             scoreSuffix = o.opt("score_suffix").asString(),
             userTitle = o.opt("user_title").asString(),
@@ -3328,5 +3486,24 @@ data class NovelCommentOptions(
     internal fun toJson(): JSONObject = JSONObject().apply {
         offset?.let { put("offset", it) }
         count?.let { put("count", it) }
+    }
+}
+
+/**
+ * NovelCommentReplyOptions 是二级/三级回复全量列表的一页请求。
+ * Offset 是上一页给出的 NextOffset（首页 0）；Count <=0 时用 20
+ * （服务端 50/页实测可取，热帖建议 50 减少往返）。ServiceID 取
+ * 父条目的 ServiceID（书评实测 2、章评 4），服务端必传、缺失回
+ * 101003；<=0 时按书评的 2 发送。
+ */
+data class NovelCommentReplyOptions(
+    val offset: Int? = null,
+    val count: Int? = null,
+    val serviceId: Int? = null,
+) {
+    internal fun toJson(): JSONObject = JSONObject().apply {
+        offset?.let { put("offset", it) }
+        count?.let { put("count", it) }
+        serviceId?.let { put("service_id", it) }
     }
 }

@@ -345,6 +345,12 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
     suspend fun commentPanelList(episodeId: String, seriesId: String, options: PanelCommentOptions = PanelCommentOptions()): CommentPanelPage =
         CommentPanelPage.fromJson(call("commentPanelList", episodeId, seriesId, options.toJson()).asObject())
 
+    /**
+     * 一条评论的二级回复；commentId 传二级回复 id 即得其三级
+     * （平铺，replyToReplyId/replyToNickname 指认被回者，二级条目
+     * replyCount 是三级数）。顺序原样保留上游（最新/热度优先），
+     * 不按时间重排；跨页按返回先后拼接、只按 id 去重保留首次位置。
+     */
     suspend fun commentReplyList(commentId: String, episodeId: String, seriesId: String, options: ReplyCommentOptions = ReplyCommentOptions()): CommentPanelPage =
         CommentPanelPage.fromJson(call("commentReplyList", commentId, episodeId, seriesId, options.toJson()).asObject())
 
@@ -352,7 +358,13 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
     suspend fun seriesReviews(seriesId: String, options: SeriesReviewOptions = SeriesReviewOptions()): SeriesReviewPage =
         SeriesReviewPage.fromJson(call("seriesReviews", seriesId, options.toJson()).asObject())
 
-    /** 一条剧评的二级回复；翻页把上一页的 cursor 填回 options。 */
+    /**
+     * 一条剧评的二级回复；commentId 传二级回复 id 即得其三级全量（平铺，
+     * replyToReplyId/replyToNickname 指认被回者）。顺序原样保留上游
+     * （最新/热度优先），不按时间重排；total 是二级+三级合计；
+     * 跨页按返回先后拼接、只按 id 去重保留首次位置，count 建议 50。
+     * 翻页把上一页的 cursor 填回 options。
+     */
     suspend fun seriesReviewReplies(commentId: String, seriesId: String, options: SeriesReviewReplyOptions = SeriesReviewReplyOptions()): CommentPanelPage =
         CommentPanelPage.fromJson(call("seriesReviewReplies", commentId, seriesId, options.toJson()).asObject())
 
@@ -510,6 +522,21 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
     /** 一页章节评论（章末评论区）；分页口径同 novelBookComments。 */
     suspend fun novelChapterComments(bookId: String, itemId: String, options: NovelCommentOptions = NovelCommentOptions()): NovelCommentPage =
         NovelCommentPage.fromJson(call("novelChapterComments", bookId, itemId, options.toJson()).asObject())
+
+    /**
+     * 一条书评的二级回复全量一页；options.serviceId 传书评条目的 serviceId，
+     * 翻页把 nextOffset 填回 options.offset。顺序原样保留上游
+     * （服务端热度序分页），不重排；跨页只按 id 去重保留首次位置。
+     */
+    suspend fun novelBookCommentReplies(bookId: String, commentId: String, options: NovelCommentReplyOptions = NovelCommentReplyOptions()): NovelReplyPage =
+        NovelReplyPage.fromJson(call("novelBookCommentReplies", bookId, commentId, options.toJson()).asObject())
+
+    /**
+     * 一条二级回复下挂的三级回复全量一页（平铺，replyToReplyId 指认被回的那条，
+     * "0" 为直接回锚点）；服务端时间正序分页，顺序原样保留上游。
+     */
+    suspend fun novelBookReplyReplies(bookId: String, commentId: String, replyId: String, options: NovelCommentReplyOptions = NovelCommentReplyOptions()): NovelReplyPage =
+        NovelReplyPage.fromJson(call("novelBookReplyReplies", bookId, commentId, replyId, options.toJson()).asObject())
 
     /** 用户手动重置匿名身份：丢弃当前身份并立即注册一台新的统一身份。 */
     suspend fun resetDevice() {

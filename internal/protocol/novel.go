@@ -13,7 +13,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -331,6 +330,74 @@ func (u novelUserWire) avatar() string {
 	return httpsURL(avatar)
 }
 
+// novelImageWire 是 ugc 条目顶层 image_data[] 的一项（书评实测
+// 2026-12-25 probe-reviews2 样本：web_uri 是 300 宽缩略图、
+// expand_web_url 是原图，width/height 实测为 0；同条目另有平行的
+// image_url[]（缩略图）与 expand_image_url[]（原图）数组）。
+type novelImageWire struct {
+	WebURI       string    `json:"web_uri"`
+	WebURL       string    `json:"web_url"`
+	ExpandWebURL string    `json:"expand_web_url"`
+	Width        flexInt64 `json:"width"`
+	Height       flexInt64 `json:"height"`
+}
+
+// novelImages 把 ugc 条目的附图转成模型形：优先 image_data[]（带
+// 尺寸），为空时退到平行的 image_url[]/expand_image_url[] 按下标
+// 配对。纯贴纸条目 text 为空、只有图，调用方不能按 text 丢弃。
+func novelImages(data []novelImageWire, thumbs, fulls []string) []model.CommentImage {
+	var out []model.CommentImage
+	for _, im := range data {
+		thumb := httpsURL(im.WebURI)
+		full := httpsURL(im.ExpandWebURL)
+		if full == "" {
+			full = httpsURL(im.WebURL)
+		}
+		if thumb == "" {
+			thumb = full
+		}
+		if full == "" {
+			full = thumb
+		}
+		if thumb == "" {
+			continue
+		}
+		out = append(out, model.CommentImage{
+			URL: thumb, FullURL: full,
+			Width: int(im.Width), Height: int(im.Height),
+		})
+	}
+	if len(out) > 0 {
+		return out
+	}
+	for i, t := range thumbs {
+		thumb := httpsURL(t)
+		full := ""
+		if i < len(fulls) {
+			full = httpsURL(fulls[i])
+		}
+		if thumb == "" {
+			thumb = full
+		}
+		if full == "" {
+			full = thumb
+		}
+		if thumb == "" {
+			continue
+		}
+		out = append(out, model.CommentImage{URL: thumb, FullURL: full})
+	}
+	// 只有原图数组时也不能丢。
+	if len(out) == 0 {
+		for _, f := range fulls {
+			if u := httpsURL(f); u != "" {
+				out = append(out, model.CommentImage{URL: u, FullURL: u})
+			}
+		}
+	}
+	return out
+}
+
 // novelReplyWire 是 ugc 回复条目的统一线形：书评内嵌预览
 // detail_reply_list、book_detail 的 comment.reply_list（二级）、
 // reply/book_detail 的 data.reply_list（三级）与二级条目内嵌的
@@ -348,6 +415,9 @@ type novelReplyWire struct {
 	ReplyToReplyID   flexString       `json:"reply_to_reply_id"`
 	UserInfo         novelUserWire    `json:"user_info"`
 	SubReply         []novelReplyWire `json:"sub_reply"`
+	ImageData        []novelImageWire `json:"image_data"`
+	ImageURL         []string         `json:"image_url"`
+	ExpandImageURL   []string         `json:"expand_image_url"`
 }
 
 func (r novelReplyWire) toModel() model.NovelCommentReply {
@@ -364,46 +434,34 @@ func (r novelReplyWire) toModel() model.NovelCommentReply {
 		ServiceID:        int(r.ServiceID),
 		ReplyToCommentID: r.ReplyToCommentID.String(),
 		ReplyToReplyID:   r.ReplyToReplyID.String(),
+		Images:           novelImages(r.ImageData, r.ImageURL, r.ExpandImageURL),
 	}
 	for _, s := range r.SubReply {
-		if s.ReplyID.String() == "" && s.Text == "" {
+		if s.ReplyID.String() == "" && s.Text == "" &&
+			len(novelImages(s.ImageData, s.ImageURL, s.ExpandImageURL)) == 0 {
 			continue
 		}
 		out.SubReplies = append(out.SubReplies, s.toModel())
 	}
-	sortNovelReplies(out.SubReplies)
 	return out
-}
-
-// sortNovelReplies 按发布时间正序（最新在最下），同秒按 id 稳定
-// 次序。服务端二级分页是热度序、预览是热度子集，统一在解析层
-// 排正序；跨页全列正序仍需调用方累计后全局排序（见
-// model.NovelReplyPage）。
-func sortNovelReplies(items []model.NovelCommentReply) {
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].CreateTimestamp != items[j].CreateTimestamp {
-			return items[i].CreateTimestamp < items[j].CreateTimestamp
-		}
-		return items[i].ID < items[j].ID
-	})
 }
 
 func novelReplyItems(wires []novelReplyWire) []model.NovelCommentReply {
 	out := []model.NovelCommentReply{}
 	for _, r := range wires {
-		if r.ReplyID.String() == "" && r.Text == "" {
+		if r.ReplyID.String() == "" && r.Text == "" &&
+			len(novelImages(r.ImageData, r.ImageURL, r.ExpandImageURL)) == 0 {
 			continue
 		}
 		out = append(out, r.toModel())
 	}
-	sortNovelReplies(out)
 	return out
 }
 
 // ParseNovelCommentReplies 读 novel_comment/book_detail/v1/ 信封：
 // 一条书评的二级回复全量一页在 data.comment.reply_list，
 // data.reply_count/has_more/next_offset 是分页口径（服务端热度序
-// 分页，解析层排时间正序）。comment 本体不回传，调用方已有。
+// 分页，顺序原样保留上游不重排）。comment 本体不回传，调用方已有。
 func ParseNovelCommentReplies(raw []byte) (*model.NovelReplyPage, error) {
 	var env struct {
 		Code    flexString `json:"code"`
@@ -433,8 +491,9 @@ func ParseNovelCommentReplies(raw []byte) (*model.NovelReplyPage, error) {
 
 // ParseNovelReplyReplies 读 ugc/reply/book_detail/v1/ 信封：锚定
 // 一条二级回复的三级全量一页在 data.reply_list（平铺，互回靠
-// reply_to_reply_id 指认），data.count 是总数，服务端本身时间
-// 正序分页。data.book_reply 是锚点本体，不回传。
+// reply_to_reply_id 指认），data.count 是总数，顺序原样保留
+// 上游（服务端本身时间正序）不重排。data.book_reply 是锚点
+// 本体，不回传。
 func ParseNovelReplyReplies(raw []byte) (*model.NovelReplyPage, error) {
 	var env struct {
 		Code    flexString `json:"code"`
@@ -482,6 +541,9 @@ func ParseNovelCommentPage(raw []byte) (*model.NovelCommentPage, error) {
 				ServiceID       flexInt          `json:"service_id"`
 				UserInfo        novelUserWire    `json:"user_info"`
 				DetailReplies   []novelReplyWire `json:"detail_reply_list"`
+				ImageData       []novelImageWire `json:"image_data"`
+				ImageURL        []string         `json:"image_url"`
+				ExpandImageURL  []string         `json:"expand_image_url"`
 			} `json:"comment"`
 			CommentCnt flexInt64 `json:"comment_cnt"`
 			ScoreCnt   flexInt64 `json:"score_cnt"`
@@ -505,7 +567,8 @@ func ParseNovelCommentPage(raw []byte) (*model.NovelCommentPage, error) {
 		Context:    env.Data.Context,
 	}
 	for _, cm := range env.Data.Comment {
-		if cm.CommentID.String() == "" && cm.Text == "" {
+		images := novelImages(cm.ImageData, cm.ImageURL, cm.ExpandImageURL)
+		if cm.CommentID.String() == "" && cm.Text == "" && len(images) == 0 {
 			continue
 		}
 		item := model.NovelComment{
@@ -523,6 +586,7 @@ func ParseNovelCommentPage(raw []byte) (*model.NovelCommentPage, error) {
 			UserAvatar:      cm.UserInfo.avatar(),
 			Level:           int(cm.Level),
 			ServiceID:       int(cm.ServiceID),
+			Images:          images,
 		}
 		if len(cm.DetailReplies) > 0 {
 			item.Replies = novelReplyItems(cm.DetailReplies)

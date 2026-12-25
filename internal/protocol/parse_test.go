@@ -1139,10 +1139,12 @@ func TestParsePlaybackVideoModelV5Flat(t *testing.T) {
 	}
 }
 
-// reply/list 解析：服务端最新在最上，解析层排时间正序；三级条目
-// 的 reply_to_* 与被回者昵称保留，二级 reply_to_user_info 为空
+// reply/list 解析：顺序原样保留上游（服务端最新/热度优先），
+// 解析层不按时间重排——逐页反转会造成分块倒挂（第一页最新块
+// 反转、第二页更早块反转后拼接，块边界时间跳变）。三级条目的
+// reply_to_* 与被回者昵称保留，二级 reply_to_user_info 为空
 // 对象时字段为空串。stat.reply_count 是下挂三级数。
-func TestParseReplyListSortsAndReplyTo(t *testing.T) {
+func TestParseReplyListPreservesUpstreamOrderAndReplyTo(t *testing.T) {
 	raw := []byte(`{"code":0,"data":{"comment_list_info":{"cursor":"2","has_more":false,"total":97},"reply_list":[` +
 		`{"reply_id":"302","reply_to_comment_id":"100","reply_to_reply_id":"301",` +
 		`"reply_to_user_info":{"user_id":"9","base_info":{"user_name":"乙"}},` +
@@ -1159,10 +1161,10 @@ func TestParseReplyListSortsAndReplyTo(t *testing.T) {
 	if res.Total != 97 || res.HasMore || res.Cursor != "2" || len(res.Items) != 2 {
 		t.Fatalf("res = %+v", res)
 	}
-	if res.Items[0].ID != "201" || res.Items[1].ID != "302" {
-		t.Fatalf("order = %s,%s want 201,302", res.Items[0].ID, res.Items[1].ID)
+	if res.Items[0].ID != "302" || res.Items[1].ID != "201" {
+		t.Fatalf("order = %s,%s want upstream 302,201", res.Items[0].ID, res.Items[1].ID)
 	}
-	l2, l3 := res.Items[0], res.Items[1]
+	l3, l2 := res.Items[0], res.Items[1]
 	if l2.ReplyCount != 16 || l2.CreateTimestamp != 1796369587 || l2.ReplyToNickname != "" {
 		t.Fatalf("l2 = %+v", l2)
 	}

@@ -109,9 +109,9 @@ func TestParsePlanAdaptations(t *testing.T) {
 	}
 }
 
-// 二级全量（book_detail）：服务端热度序分页，解析层排时间正序；
-// reply_cnt/sub_reply/reply_to_* 全字段保留，时间戳为 Unix 秒。
-func TestParseNovelCommentRepliesSortsAndFields(t *testing.T) {
+// 二级全量（book_detail）：服务端热度序分页，顺序原样保留上游
+// 不重排；reply_cnt/sub_reply/reply_to_* 全字段保留，时间戳 Unix 秒。
+func TestParseNovelCommentRepliesPreservesUpstreamOrderAndFields(t *testing.T) {
 	raw := []byte(`{"code":0,"message":"SUCCESS","data":{"reply_count":110,"has_more":true,"next_offset":50,` +
 		`"comment":{"comment_id":"100","reply_list":[` +
 		`{"reply_id":"202","text":"热","digg_count":280,"reply_cnt":117,"create_timestamp":1791314484,"level":2,"service_id":2,` +
@@ -127,17 +127,17 @@ func TestParseNovelCommentRepliesSortsAndFields(t *testing.T) {
 	if page.Total != 110 || !page.HasMore || page.NextOffset != 50 || len(page.Items) != 2 {
 		t.Fatalf("page = %+v", page)
 	}
-	// 正序：早的在前、最新在最下（与服务端热度序相反）
-	if page.Items[0].ID != "201" || page.Items[1].ID != "202" {
-		t.Fatalf("order = %s,%s want 201,202", page.Items[0].ID, page.Items[1].ID)
+	// 上游热度序原样：热条在前，不按时间倒置
+	if page.Items[0].ID != "202" || page.Items[1].ID != "201" {
+		t.Fatalf("order = %s,%s want upstream 202,201", page.Items[0].ID, page.Items[1].ID)
 	}
-	hot := page.Items[1]
+	hot := page.Items[0]
 	if hot.ReplyCount != 117 || hot.CreateTimestamp != 1791314484 || hot.Level != 2 ||
 		hot.ServiceID != 2 || hot.ReplyToCommentID != "100" || hot.ReplyToReplyID != "0" {
 		t.Fatalf("hot = %+v", hot)
 	}
-	if len(hot.SubReplies) != 2 || hot.SubReplies[0].ID != "301" || hot.SubReplies[1].ID != "302" ||
-		hot.SubReplies[1].ReplyToReplyID != "301" || hot.SubReplies[0].CreateTimestamp != 1791334600 {
+	if len(hot.SubReplies) != 2 || hot.SubReplies[0].ID != "302" || hot.SubReplies[1].ID != "301" ||
+		hot.SubReplies[0].ReplyToReplyID != "301" || hot.SubReplies[1].CreateTimestamp != 1791334600 {
 		t.Fatalf("sub = %+v", hot.SubReplies)
 	}
 }
@@ -155,8 +155,8 @@ func TestParseNovelReplyReplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	if page.Total != 117 || page.HasMore || page.NextOffset != 117 || len(page.Items) != 2 ||
-		page.Items[0].ID != "301" || page.Items[1].ReplyToReplyID != "301" ||
-		page.Items[1].ReplyCount != 0 {
+		page.Items[0].ID != "302" || page.Items[0].ReplyToReplyID != "301" ||
+		page.Items[0].ReplyCount != 0 {
 		t.Fatalf("page = %+v", page)
 	}
 	empty, err := ParseNovelReplyReplies([]byte(`{"code":0,"data":{"count":0,"reply_list":[]}}`))

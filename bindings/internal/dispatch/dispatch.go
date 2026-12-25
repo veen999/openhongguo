@@ -465,6 +465,34 @@ var methods = map[string]method{
 		}
 		return c.NovelChapterComments(ctx, bookID, itemID, o)
 	},
+	"novelBookCommentReplies": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
+		var bookID, commentID string
+		var o sdk.NovelCommentReplyOptions
+		if err := args2(a, &bookID, &commentID); err != nil {
+			return nil, err
+		}
+		if err := arg(a, 2, &o); err != nil {
+			return nil, err
+		}
+		return c.NovelBookCommentReplies(ctx, bookID, commentID, o)
+	},
+	"novelBookReplyReplies": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
+		var bookID, commentID, replyID string
+		var o sdk.NovelCommentReplyOptions
+		if err := arg(a, 0, &bookID); err != nil {
+			return nil, err
+		}
+		if err := arg(a, 1, &commentID); err != nil {
+			return nil, err
+		}
+		if err := arg(a, 2, &replyID); err != nil {
+			return nil, err
+		}
+		if err := arg(a, 3, &o); err != nil {
+			return nil, err
+		}
+		return c.NovelBookReplyReplies(ctx, bookID, commentID, replyID, o)
+	},
 	"resetDevice": func(ctx context.Context, c *sdk.Client, _ []json.RawMessage) (any, error) {
 		return nil, c.ResetDevice(ctx)
 	},

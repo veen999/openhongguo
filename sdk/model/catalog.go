@@ -541,6 +541,21 @@ type CommentPage struct {
 	ReportedCount int           `json:"reported_count,omitempty"`
 }
 
+// CommentImage 是评论/剧评/书评里的一张附图（表情包贴纸或配图，官方
+// SaaSComment 的 image_data）：URL 是列表展示用的缩略图（commentapi
+// 的 image_data_list.image_data[].web_uri，300 宽；小说 ugc 的
+// image_data[].web_uri / image_url[] 同口径），FullURL 是点开看大图
+// 的原图（expand_web_url / expand_image_url[]，缺失时与 URL 相同）。
+// 两者都是带签名的 .heic 链接（有过期时间），Width/Height 是原图
+// 尺寸，服务端给了才填（小说 ugc 实测为 0）。纯贴纸评论正文为空、
+// 只有 Images，调用方不能按 Text 为空丢弃整条。
+type CommentImage struct {
+	URL     string `json:"url"`
+	FullURL string `json:"full_url,omitempty"`
+	Width   int    `json:"width,omitempty"`
+	Height  int    `json:"height,omitempty"`
+}
+
 // CommentPanelItem 是官方评论面板流里的一条评论：带评论 id、作者昵称与
 // 头像、点赞数、回复数与发布时间（CreateTimestamp，Unix 秒，UI 据此
 // 做相对时间分档）。与 CommentItem（弹幕流派生，无昵称/头像、服务端
@@ -565,6 +580,9 @@ type CommentPanelItem struct {
 	ReplyToReplyID   string `json:"reply_to_reply_id,omitempty"`
 	ReplyToUserID    string `json:"reply_to_user_id,omitempty"`
 	ReplyToNickname  string `json:"reply_to_nickname,omitempty"`
+	// Images 是附图/表情包贴纸（common.content.image_data_list），
+	// 纯贴纸评论 Text 为空、只有这一项。
+	Images []CommentImage `json:"images,omitempty"`
 }
 
 // CommentPanelPage 是评论面板流的一页。Cursor 传回
