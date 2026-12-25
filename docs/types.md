@@ -1334,3 +1334,4 @@ ShareInfoOptions 是 ShareInfo 的请求参数，口径对齐官方 Java 层构�
 | `share_channel` | string |  |
 | `only_share_status` | bool 或 null |  |
 | `item_id` | string |  |
+| `video_type` | int 或 null | VideoType 对齐官方 VideoDetailVideoType：0 Default、1 PUGC。官方短剧分享恒带（非 PUGC 为 0），故用指针区分未传与 0。 |

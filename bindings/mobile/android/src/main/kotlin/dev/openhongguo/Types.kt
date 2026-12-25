@@ -3687,6 +3687,11 @@ data class ShareInfoOptions(
     val shareChannel: String? = null,
     val onlyShareStatus: Boolean? = null,
     val itemId: String? = null,
+    /**
+     * VideoType 对齐官方 VideoDetailVideoType：0 Default、1 PUGC。
+     * 官方短剧分享恒带（非 PUGC 为 0），故用指针区分未传与 0。
+     */
+    val videoType: Int? = null,
 ) {
     internal fun toJson(): JSONObject = JSONObject().apply {
         shareType?.let { put("share_type", it) }
@@ -3700,5 +3705,6 @@ data class ShareInfoOptions(
         shareChannel?.let { put("share_channel", it) }
         onlyShareStatus?.let { put("only_share_status", it) }
         itemId?.let { put("item_id", it) }
+        videoType?.let { put("video_type", it) }
     }
 }

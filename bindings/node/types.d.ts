@@ -1947,5 +1947,10 @@ export interface ShareInfoOptions {
   share_channel?: string;
   only_share_status?: boolean;
   item_id?: string;
+  /**
+   * VideoType 对齐官方 VideoDetailVideoType：0 Default、1 PUGC。
+   * 官方短剧分享恒带（非 PUGC 为 0），故用指针区分未传与 0。
+   */
+  video_type?: number;
 }
 

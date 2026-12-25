@@ -4245,11 +4245,14 @@ class ShareInfoOptions {
   final String? shareChannel;
   final bool? onlyShareStatus;
   final String? itemId;
+  /// VideoType 对齐官方 VideoDetailVideoType：0 Default、1 PUGC。
+  /// 官方短剧分享恒带（非 PUGC 为 0），故用指针区分未传与 0。
+  final int? videoType;
 
-  const ShareInfoOptions({this.shareType, this.groupId, this.albumId, this.currentChapterId, this.firstChapterId, this.entrance, this.toneId, this.shareTimestamp, this.shareChannel, this.onlyShareStatus, this.itemId});
+  const ShareInfoOptions({this.shareType, this.groupId, this.albumId, this.currentChapterId, this.firstChapterId, this.entrance, this.toneId, this.shareTimestamp, this.shareChannel, this.onlyShareStatus, this.itemId, this.videoType});
 
-  ShareInfoOptions copyWith({int? shareType, String? groupId, String? albumId, String? currentChapterId, String? firstChapterId, String? entrance, int? toneId, int? shareTimestamp, String? shareChannel, bool? onlyShareStatus, String? itemId}) =>
-      ShareInfoOptions(shareType: shareType ?? this.shareType, groupId: groupId ?? this.groupId, albumId: albumId ?? this.albumId, currentChapterId: currentChapterId ?? this.currentChapterId, firstChapterId: firstChapterId ?? this.firstChapterId, entrance: entrance ?? this.entrance, toneId: toneId ?? this.toneId, shareTimestamp: shareTimestamp ?? this.shareTimestamp, shareChannel: shareChannel ?? this.shareChannel, onlyShareStatus: onlyShareStatus ?? this.onlyShareStatus, itemId: itemId ?? this.itemId);
+  ShareInfoOptions copyWith({int? shareType, String? groupId, String? albumId, String? currentChapterId, String? firstChapterId, String? entrance, int? toneId, int? shareTimestamp, String? shareChannel, bool? onlyShareStatus, String? itemId, int? videoType}) =>
+      ShareInfoOptions(shareType: shareType ?? this.shareType, groupId: groupId ?? this.groupId, albumId: albumId ?? this.albumId, currentChapterId: currentChapterId ?? this.currentChapterId, firstChapterId: firstChapterId ?? this.firstChapterId, entrance: entrance ?? this.entrance, toneId: toneId ?? this.toneId, shareTimestamp: shareTimestamp ?? this.shareTimestamp, shareChannel: shareChannel ?? this.shareChannel, onlyShareStatus: onlyShareStatus ?? this.onlyShareStatus, itemId: itemId ?? this.itemId, videoType: videoType ?? this.videoType);
 
   Map<String, dynamic> toJson() => {
         if (shareType != null) 'share_type': shareType!,
@@ -4263,5 +4266,6 @@ class ShareInfoOptions {
         if (shareChannel != null) 'share_channel': shareChannel!,
         if (onlyShareStatus != null) 'only_share_status': onlyShareStatus!,
         if (itemId != null) 'item_id': itemId!,
+        if (videoType != null) 'video_type': videoType!,
       };
 }

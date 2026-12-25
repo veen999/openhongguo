@@ -37,6 +37,9 @@ type ShareInfoOptions struct {
 	ShareChannel     string `json:"share_channel,omitempty"`
 	OnlyShareStatus  *bool  `json:"only_share_status,omitempty"`
 	ItemID           string `json:"item_id,omitempty"`
+	// VideoType 对齐官方 VideoDetailVideoType：0 Default、1 PUGC。
+	// 官方短剧分享恒带（非 PUGC 为 0），故用指针区分未传与 0。
+	VideoType *int `json:"video_type,omitempty"`
 }
 
 // ShareInfo 取官方分享载荷：GET /reading/user/share/info/v1/
@@ -89,6 +92,9 @@ func (c *Client) ShareInfo(ctx context.Context, opts ShareInfoOptions) (*model.S
 		}
 		if opts.ItemID != "" {
 			pairs = append(pairs, [2]string{"item_id", opts.ItemID})
+		}
+		if opts.VideoType != nil {
+			pairs = append(pairs, [2]string{"video_type", strconv.Itoa(*opts.VideoType)})
 		}
 		raw, err := c.novelGET(ctx, p, protocol.PathShareInfo, pairs)
 		if err != nil {

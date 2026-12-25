@@ -64,3 +64,32 @@ App 现有目录走 listEpisodes（Episode 无字数/日期/卷名），
   结论：匿名面无独立封面页数据，不造假条目；抽屉头部用封面图+简介呈现。
 - 另观察到目录 `update_notice_list`（吃神者 1 条：第2137章 +
   scheduled_update_time 毫秒），本次未接 UI。
+
+## 精简/详细行渲染（2026-12-26 补反编译）
+
+官方 `qp5.e.q3`（目录 adapter）：模式 `g!=0`（详细）且非卷头行时
+摘要卡（MoreActionTextView，12sp、浅底圆角、蓝链色）恒显示，
+状态文案：未拉到且加载中「加载中...」；未拉到且未加载
+「加载失败，请稍后重试」（点卡触发重拉）；`is_review`
+「该章节暂不支持展示，点击到原文查看」；否则摘要正文两行省略 +
+右下蓝「前往正文」。精简（g=0）卡片 GONE，只剩标题+字数/日期。
+切换到详细（`caloglayout.a.q(1)`）立即切模式并触发加载，行先出
+「加载中...」卡；但带详细偏好打开目录且摘要未加载时
+（`TabCatalogFragment.vh`）临时切精简 + toast
+「详细目录加载中，优先为您展示精简目录」。
+加载（CatalogAigcHelper）：100 章/批 `Single.merge` 并行、单批
+失败 onErrorReturn 空表不拖垮全书、结果落盘缓存
+（`prefix_catalog_aigc_cache_<bookId>`）且全部完成后才发布内存表。
+我方旧实现全书串行拉齐才发布、任一批失败整份丢弃，拉取期间与
+失败后详细行与精简行一模一样——已改当前章批优先逐批渐进发布 +
+官方状态卡（不落盘缓存，进程内缓存）。
+
+## 目录行尺寸（官方 layout 反编译，2026-12-26）
+官方目录行 layout（qp5.e inflate 0x7f05081a）：左右 padding 16dp、
+上下 11dp；章标题 15sp 单行省略；字数/日期 12sp、上边距 4dp；
+摘要卡 12sp、padding 8dp、上边距 8dp、固定 2 行、
+lineSpacingExtra 4dp、includeFontPadding=false。
+即精简行约 66dp、详细行约 122dp。我方标题 13.5sp/字数日期 11sp/
+摘要 12sp 行高 16sp、行上下 11dp，比官方更密；两处目录
+（详情抽屉+阅读器抽屉）整体 fontScale 钉死 1，不随手机系统
+字体放大。

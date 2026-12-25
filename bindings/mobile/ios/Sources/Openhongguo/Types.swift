@@ -4064,8 +4064,11 @@ public struct ShareInfoOptions: Encodable, Hashable, Sendable {
     public var shareChannel: String?
     public var onlyShareStatus: Bool?
     public var itemId: String?
+    /// VideoType 对齐官方 VideoDetailVideoType：0 Default、1 PUGC。
+    /// 官方短剧分享恒带（非 PUGC 为 0），故用指针区分未传与 0。
+    public var videoType: Int?
 
-    public init(shareType: Int? = nil, groupId: String? = nil, albumId: String? = nil, currentChapterId: String? = nil, firstChapterId: String? = nil, entrance: String? = nil, toneId: Int? = nil, shareTimestamp: Int? = nil, shareChannel: String? = nil, onlyShareStatus: Bool? = nil, itemId: String? = nil) {
+    public init(shareType: Int? = nil, groupId: String? = nil, albumId: String? = nil, currentChapterId: String? = nil, firstChapterId: String? = nil, entrance: String? = nil, toneId: Int? = nil, shareTimestamp: Int? = nil, shareChannel: String? = nil, onlyShareStatus: Bool? = nil, itemId: String? = nil, videoType: Int? = nil) {
         self.shareType = shareType
         self.groupId = groupId
         self.albumId = albumId
@@ -4077,6 +4080,7 @@ public struct ShareInfoOptions: Encodable, Hashable, Sendable {
         self.shareChannel = shareChannel
         self.onlyShareStatus = onlyShareStatus
         self.itemId = itemId
+        self.videoType = videoType
     }
 
     enum CodingKeys: String, CodingKey {
@@ -4091,5 +4095,6 @@ public struct ShareInfoOptions: Encodable, Hashable, Sendable {
         case shareChannel = "share_channel"
         case onlyShareStatus = "only_share_status"
         case itemId = "item_id"
+        case videoType = "video_type"
     }
 }
