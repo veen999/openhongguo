@@ -141,6 +141,15 @@ class BookDetail {
   final String lastChapterTitle;
   /// LastChapterUpdateTime 是 last_chapter_update_time（Unix 秒）。
   final int lastChapterUpdateTime;
+  /// KeepPublishDays / LastPublishTime 是 keep_publish_days /
+  /// last_publish_time：官方目录头行「连载至N章 · 连续更新N天」
+  /// 的入参（TabCatalogFragment 传 isSerial/lastPublishTime/
+  /// keepPublishDays/serialCount，2026-12-26 匿名实测连载书
+  /// keep_publish_days=1018、完结书为 0 且无 keep_update_days）。
+  /// CreationStatus 语义：0=已完结、1=连载中、4=停更
+  /// （BookCreationStatus 枚举），isSerial 含停更与未知值。
+  final int keepPublishDays;
+  final int lastPublishTime;
   /// RelatedAudioBookID 是 related_audio_book_id（"0"/空 = 无独立
   /// 有声书；真人主播挂在该 id 下，见 ToneInfo）。
   final String relatedAudioBookId;
@@ -187,6 +196,8 @@ class BookDetail {
     this.lastChapterItemId = '',
     this.lastChapterTitle = '',
     this.lastChapterUpdateTime = 0,
+    this.keepPublishDays = 0,
+    this.lastPublishTime = 0,
     this.relatedAudioBookId = '',
     this.ttsStatus = 0,
     this.tones = const [],
@@ -231,6 +242,8 @@ class BookDetail {
         lastChapterItemId: _asString(j['last_chapter_item_id']),
         lastChapterTitle: _asString(j['last_chapter_title']),
         lastChapterUpdateTime: _asInt(j['last_chapter_update_time']),
+        keepPublishDays: _asInt(j['keep_publish_days']),
+        lastPublishTime: _asInt(j['last_publish_time']),
         relatedAudioBookId: _asString(j['related_audio_book_id']),
         ttsStatus: _asInt(j['tts_status']),
         tones: _asList(j['tones'], (e) => _asInt(e)),
@@ -275,6 +288,8 @@ class BookDetail {
         'last_chapter_item_id': lastChapterItemId,
         'last_chapter_title': lastChapterTitle,
         'last_chapter_update_time': lastChapterUpdateTime,
+        'keep_publish_days': keepPublishDays,
+        'last_publish_time': lastPublishTime,
         'related_audio_book_id': relatedAudioBookId,
         'tts_status': ttsStatus,
         'tones': tones,
@@ -580,6 +595,37 @@ class ChapterContent {
         'order': order,
         'real_chapter_order': realChapterOrder,
         'progress_rate': progressRate,
+      };
+}
+
+/// ChapterSummary 是目录「详细（显示摘要）」模式的一章摘要
+/// （reader/item_summary/mget/v1/ 的 summary_item_data 一条，
+/// 官方 CatalogAigcHelper 以 100 章/批拉取；2026-12-26 匿名实测
+/// code=0、每章约 300 字、返回顺序与请求顺序无关、按 ItemID 对齐）。
+/// IsReview 为真时官方不展示该摘要（审核中），调用方应同样隐藏。
+class ChapterSummary {
+  final String itemId;
+  final String summary;
+  final bool isReview;
+
+  const ChapterSummary({
+    this.itemId = '',
+    this.summary = '',
+    this.isReview = false,
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory ChapterSummary.fromJson(Map<String, dynamic> j) => ChapterSummary(
+        itemId: _asString(j['item_id']),
+        summary: _asString(j['summary']),
+        isReview: _asBool(j['is_review']),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'item_id': itemId,
+        'summary': summary,
+        'is_review': isReview,
       };
 }
 
@@ -3369,6 +3415,145 @@ class SeriesSummary {
       };
 }
 
+/// ShareInfo 是官方分享面板点开时服务端现生成的分享载荷
+/// （GET /reading/user/share/info/v1/，见 sdk.ShareInfo）。
+/// 字段原样透传上游 ShareInfo/ShareBookInfo，调用方按官方
+/// 组装口径拼 title/desc/link/image，不要自己造短链：
+///   - 小说 title = Text 非空取 Text，否则「推荐一本好书《BookName》」；
+///     desc = SubText 非空取 SubText，否则 BookAbstract；
+///     image = ThumbURL；link = ShareURL（ShortURL 为短链形态）。
+///   - 短剧 title = BookTitleFmt 以剧名格式化（如「跟我一起免费看
+///     《%s》」），缺失时同式兜底；desc = SubText 或 BookAbstract；
+///     image = ThumbURL；link = ShareURL。
+///
+/// ClipboardText 是官方「复制链接」整段文案（含口令/短链），
+/// CopyLinkText 是复制链接标题文案。Schema 是唤起官方 App 的
+/// dragon8662:// 深链，第三方分享不要用它当 link（微信打不开）。
+/// DetailOptShareURL、PosterWithQRCodeText、PosterNoQRCodeText、
+/// WeiboShareText、ScreenshotURL 是官方详情/海报/微博/截图分享
+/// 字段，原样透传，上游未下发时为空。
+class ShareInfo {
+  final String text;
+  final String subText;
+  final String shareUrl;
+  final String shortUrl;
+  final String detailOptShareUrl;
+  final String schema;
+  final String clipboardText;
+  final String copyLinkText;
+  final String coverUrl;
+  final String posterCoverUrl;
+  final String videoCoverUrl;
+  final String screenshotUrl;
+  final String posterWithQrcodeText;
+  final String posterNoQrcodeText;
+  final String weiboShareText;
+  final String uniqueShareId;
+  final bool hasLandingPage;
+  final int status;
+  final String bookId;
+  final String bookName;
+  final String bookTitleFmt;
+  final String bookAbstract;
+  final String thumbUrl;
+  final String author;
+  final String category;
+  final String tags;
+  final int serialCount;
+
+  const ShareInfo({
+    this.text = '',
+    this.subText = '',
+    this.shareUrl = '',
+    this.shortUrl = '',
+    this.detailOptShareUrl = '',
+    this.schema = '',
+    this.clipboardText = '',
+    this.copyLinkText = '',
+    this.coverUrl = '',
+    this.posterCoverUrl = '',
+    this.videoCoverUrl = '',
+    this.screenshotUrl = '',
+    this.posterWithQrcodeText = '',
+    this.posterNoQrcodeText = '',
+    this.weiboShareText = '',
+    this.uniqueShareId = '',
+    this.hasLandingPage = false,
+    this.status = 0,
+    this.bookId = '',
+    this.bookName = '',
+    this.bookTitleFmt = '',
+    this.bookAbstract = '',
+    this.thumbUrl = '',
+    this.author = '',
+    this.category = '',
+    this.tags = '',
+    this.serialCount = 0,
+  });
+
+  /// 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。
+  factory ShareInfo.fromJson(Map<String, dynamic> j) => ShareInfo(
+        text: _asString(j['text']),
+        subText: _asString(j['sub_text']),
+        shareUrl: _asString(j['share_url']),
+        shortUrl: _asString(j['short_url']),
+        detailOptShareUrl: _asString(j['detail_opt_share_url']),
+        schema: _asString(j['schema']),
+        clipboardText: _asString(j['clipboard_text']),
+        copyLinkText: _asString(j['copy_link_text']),
+        coverUrl: _asString(j['cover_url']),
+        posterCoverUrl: _asString(j['poster_cover_url']),
+        videoCoverUrl: _asString(j['video_cover_url']),
+        screenshotUrl: _asString(j['screenshot_url']),
+        posterWithQrcodeText: _asString(j['poster_with_qrcode_text']),
+        posterNoQrcodeText: _asString(j['poster_no_qrcode_text']),
+        weiboShareText: _asString(j['weibo_share_text']),
+        uniqueShareId: _asString(j['unique_share_id']),
+        hasLandingPage: _asBool(j['has_landing_page']),
+        status: _asInt(j['status']),
+        bookId: _asString(j['book_id']),
+        bookName: _asString(j['book_name']),
+        bookTitleFmt: _asString(j['book_title_fmt']),
+        bookAbstract: _asString(j['book_abstract']),
+        thumbUrl: _asString(j['thumb_url']),
+        author: _asString(j['author']),
+        category: _asString(j['category']),
+        tags: _asString(j['tags']),
+        serialCount: _asInt(j['serial_count']),
+      );
+
+  /// 编码成与 Go SDK 相同的 JSON。
+  Map<String, dynamic> toJson() => {
+        'text': text,
+        'sub_text': subText,
+        'share_url': shareUrl,
+        'short_url': shortUrl,
+        'detail_opt_share_url': detailOptShareUrl,
+        'schema': schema,
+        'clipboard_text': clipboardText,
+        'copy_link_text': copyLinkText,
+        'cover_url': coverUrl,
+        'poster_cover_url': posterCoverUrl,
+        'video_cover_url': videoCoverUrl,
+        'screenshot_url': screenshotUrl,
+        'poster_with_qrcode_text': posterWithQrcodeText,
+        'poster_no_qrcode_text': posterNoQrcodeText,
+        'weibo_share_text': weiboShareText,
+        'unique_share_id': uniqueShareId,
+        'has_landing_page': hasLandingPage,
+        'status': status,
+        'book_id': bookId,
+        'book_name': bookName,
+        'book_title_fmt': bookTitleFmt,
+        'book_abstract': bookAbstract,
+        'thumb_url': thumbUrl,
+        'author': author,
+        'category': category,
+        'tags': tags,
+        'serial_count': serialCount,
+      };
+}
+
 /// ShortFilterPage 是符合筛选条件的短剧的一页。
 class ShortFilterPage {
   final List<SeriesSummary> items;
@@ -4037,5 +4222,46 @@ class NovelCommentReplyOptions {
         if (offset != null) 'offset': offset!,
         if (count != null) 'count': count!,
         if (serviceId != null) 'service_id': serviceId!,
+      };
+}
+
+/// ShareInfoOptions 是 ShareInfo 的请求参数，口径对齐官方
+/// Java 层构造（参考实现，未复制代码）：
+///   - 小说/有声：ShareType + GroupID=book_id 即可，官方不带
+///     entrance；有声另可带 ToneID。
+///   - 短剧：ShareTypeVideo + GroupID=series_id，另带 AlbumID、
+///     CurrentChapterID=当前集 episode_id、FirstChapterID=首集
+///     episode_id、Entrance（如 video_detail_share_button /
+///     video_player_share_button）、ShareTimestamp。
+class ShareInfoOptions {
+  final int? shareType;
+  final String? groupId;
+  final String? albumId;
+  final String? currentChapterId;
+  final String? firstChapterId;
+  final String? entrance;
+  final int? toneId;
+  final int? shareTimestamp;
+  final String? shareChannel;
+  final bool? onlyShareStatus;
+  final String? itemId;
+
+  const ShareInfoOptions({this.shareType, this.groupId, this.albumId, this.currentChapterId, this.firstChapterId, this.entrance, this.toneId, this.shareTimestamp, this.shareChannel, this.onlyShareStatus, this.itemId});
+
+  ShareInfoOptions copyWith({int? shareType, String? groupId, String? albumId, String? currentChapterId, String? firstChapterId, String? entrance, int? toneId, int? shareTimestamp, String? shareChannel, bool? onlyShareStatus, String? itemId}) =>
+      ShareInfoOptions(shareType: shareType ?? this.shareType, groupId: groupId ?? this.groupId, albumId: albumId ?? this.albumId, currentChapterId: currentChapterId ?? this.currentChapterId, firstChapterId: firstChapterId ?? this.firstChapterId, entrance: entrance ?? this.entrance, toneId: toneId ?? this.toneId, shareTimestamp: shareTimestamp ?? this.shareTimestamp, shareChannel: shareChannel ?? this.shareChannel, onlyShareStatus: onlyShareStatus ?? this.onlyShareStatus, itemId: itemId ?? this.itemId);
+
+  Map<String, dynamic> toJson() => {
+        if (shareType != null) 'share_type': shareType!,
+        if (groupId != null) 'group_id': groupId!,
+        if (albumId != null) 'album_id': albumId!,
+        if (currentChapterId != null) 'current_chapter_id': currentChapterId!,
+        if (firstChapterId != null) 'first_chapter_id': firstChapterId!,
+        if (entrance != null) 'entrance': entrance!,
+        if (toneId != null) 'tone_id': toneId!,
+        if (shareTimestamp != null) 'share_timestamp': shareTimestamp!,
+        if (shareChannel != null) 'share_channel': shareChannel!,
+        if (onlyShareStatus != null) 'only_share_status': onlyShareStatus!,
+        if (itemId != null) 'item_id': itemId!,
       };
 }

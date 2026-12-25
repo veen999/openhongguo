@@ -29,7 +29,7 @@ var QueryTypes = []string{
 	"NewReleaseQuery", "ShortFilterQuery", "ShortRankQuery", "CommentOptions",
 	"PanelCommentOptions", "ReplyCommentOptions",
 	"SeriesReviewOptions", "SeriesReviewReplyOptions",
-	"BookDirectoryOptions", "NovelCommentOptions", "NovelCommentReplyOptions",
+	"BookDirectoryOptions", "NovelCommentOptions", "NovelCommentReplyOptions", "ShareInfoOptions",
 }
 
 // Kind 是类型引用的种类。

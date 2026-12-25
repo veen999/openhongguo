@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/beilunyang/openhongguo/internal/protocol"
 	"github.com/beilunyang/openhongguo/internal/protocol/sign"
@@ -186,6 +187,60 @@ func (c *Client) BookDirectory(ctx context.Context, bookID string, opts BookDire
 			bookID, len(dir.Chapters), len(dir.Volumes), dir.BookInfoHit, dir.CatalogHit, dir.ItemListHit,
 			c.clock().Sub(start).Milliseconds())
 		return dir, nil
+	})
+}
+
+// ChapterSummaries 加载目录「详细（显示摘要）」模式的章节摘要
+// （reader/item_summary/mget/v1/）：itemIDs 任意多，内部按官方
+// CatalogAigcHelper 的 100 章/批串行分批（大书 2000+ 章即 20+
+// 请求，调用方应只在用户切到详细模式时拉并缓存结果）。返回
+// 顺序与请求无关、按 ItemID 对齐；IsReview 的摘要官方不展示。
+// 任一批失败即整体报错（已拉批次丢弃），调用方降级回精简模式，
+// 不得拿半份摘要冒充全量。空 itemIDs 返回空列表不发请求。
+func (c *Client) ChapterSummaries(ctx context.Context, bookID string, itemIDs []string) ([]model.ChapterSummary, error) {
+	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) ([]model.ChapterSummary, error) {
+		if !validID(bookID) {
+			return nil, fmt.Errorf("invalid book ID")
+		}
+		ids := make([]string, 0, len(itemIDs))
+		seen := make(map[string]bool, len(itemIDs))
+		for _, id := range itemIDs {
+			if id != "" && !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 0 {
+			return []model.ChapterSummary{}, nil
+		}
+		start := c.clock()
+		p, err := c.ensureSearchGuest(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]model.ChapterSummary, 0, len(ids))
+		for i := 0; i < len(ids); i += 100 {
+			batch := ids[i:min(i+100, len(ids))]
+			raw, err := c.novelGET(ctx, p, protocol.PathChapterSummary, [][2]string{
+				{"book_id", bookID},
+				{"item_ids", strings.Join(batch, ",")},
+			})
+			if err != nil {
+				c.novelLogf("chapter_summaries book=%s batch=%d err=%v cost_ms=%d",
+					bookID, i/100, err, c.clock().Sub(start).Milliseconds())
+				return nil, err
+			}
+			items, err := protocol.ParseChapterSummaries(raw)
+			if err != nil {
+				c.novelLogf("chapter_summaries book=%s batch=%d err=%v cost_ms=%d",
+					bookID, i/100, err, c.clock().Sub(start).Milliseconds())
+				return nil, err
+			}
+			out = append(out, items...)
+		}
+		c.novelLogf("chapter_summaries book=%s requested=%d got=%d cost_ms=%d",
+			bookID, len(ids), len(out), c.clock().Sub(start).Milliseconds())
+		return out, nil
 	})
 }
 

@@ -511,9 +511,26 @@ class OpenhongguoClient internal constructor(private val engine: Engine) {
     suspend fun bookAdaptations(bookId: String): List<BookAdaptation> =
         call("bookAdaptations", bookId).asList { BookAdaptation.fromJson(it.asObject()) }
 
+    /**
+     * 官方分享载荷（share/info）：options.shareType 0 小说/1 有声/7 短剧，
+     * groupId 为 book_id/series_id。短剧匿名可得 shareUrl/shortUrl/
+     * clipboardText/thumbUrl；小说/有声匿名实测 share_url 为空（服务端
+     * 只回 unique_share_id），此时抛错，调用方降级本地文案+公开书页链接。
+     */
+    suspend fun shareInfo(options: ShareInfoOptions): ShareInfo =
+        ShareInfo.fromJson(call("shareInfo", options.toJson()).asObject())
+
     /** 整本章节目录；options 带上次落盘 md5 时命中的段不再下发（hit 标记为真、列表为空，保留本地快照）。 */
     suspend fun bookDirectory(bookId: String, options: BookDirectoryOptions = BookDirectoryOptions()): BookDirectory =
         BookDirectory.fromJson(call("bookDirectory", bookId, options.toJson()).asObject())
+
+    /**
+     * 目录「详细（显示摘要）」的章节摘要（item_summary/mget，SDK 内
+     * 100 章/批串行）：返回顺序与请求无关、按 itemId 对齐；isReview
+     * 的摘要官方不展示。大书请求数多，只在切到详细模式时拉并缓存。
+     */
+    suspend fun chapterSummaries(bookId: String, itemIds: List<String>): List<ChapterSummary> =
+        call("chapterSummaries", bookId, JSONArray(itemIds)).asList { ChapterSummary.fromJson(it.asObject()) }
 
     /** 一页小说书评（详情页书评区）；翻页把返回的 nextOffset 填回 options.offset。 */
     suspend fun novelBookComments(bookId: String, options: NovelCommentOptions = NovelCommentOptions()): NovelCommentPage =

@@ -23,6 +23,25 @@ export interface Album {
 }
 
 /**
+ * BookAdaptation 是一本小说的一部改编作品（阅读器「更多改编」
+ * recommend_data_plan source=5 的 show_type=376「关联作品」格
+ * video_data 一条）：SeriesID 可直接进短剧详情；ContentType 是
+ * 上游 content_type（1004=漫剧、1/7=短剧，见 ContentType 枚举）；
+ * Score 是服务端评分原文（如 "8.3"，官方面板作推荐值展示）；
+ * PlayCount 是 play_cnt；EpisodeCount 为 0 表示预约/未上线壳。
+ */
+export interface BookAdaptation {
+  series_id: string;
+  title: string;
+  cover?: string;
+  content_type: number;
+  episode_count: number;
+  score?: string;
+  play_count?: number;
+  vertical: boolean;
+}
+
+/**
  * BookDetail 是一本小说的详情本体（bookapi/detail/v1/，2026-12-23
  * 匿名实测 code=0；目录 all_items 的 book_info 同形）。
  * TotalPrice / IsPubPay 只是展示元数据：匿名正文全通实测已证它们
@@ -77,6 +96,17 @@ export interface BookDetail {
    */
   last_chapter_update_time: number;
   /**
+   * KeepPublishDays / LastPublishTime 是 keep_publish_days /
+   * last_publish_time：官方目录头行「连载至N章 · 连续更新N天」
+   * 的入参（TabCatalogFragment 传 isSerial/lastPublishTime/
+   * keepPublishDays/serialCount，2026-12-26 匿名实测连载书
+   * keep_publish_days=1018、完结书为 0 且无 keep_update_days）。
+   * CreationStatus 语义：0=已完结、1=连载中、4=停更
+   * （BookCreationStatus 枚举），isSerial 含停更与未知值。
+   */
+  keep_publish_days: number;
+  last_publish_time: number;
+  /**
    * RelatedAudioBookID 是 related_audio_book_id（"0"/空 = 无独立
    * 有声书；真人主播挂在该 id 下，见 ToneInfo）。
    */
@@ -100,7 +130,9 @@ export interface BookDetail {
  * ItemListHit 为真时 Chapters 为空、CatalogHit 为真时 Volumes 为空，
  * 调用方应保留本地快照；BookInfo 段实测不命中（计数易变），
  * Book 恒有值。三个 MD5 是本次 field_cache_status 给出的新值，
- * 落盘后下次回传。
+ * 落盘后下次回传；注意命中段不回 md5（为空），此时保留旧值，
+ * 且 item 段 md5 实测在两个值间交替，偶发不命中属正常、
+ * 以返回的章节为准刷新快照即可（2026-12-23 实测）。
  */
 export interface BookDirectory {
   book?: BookDetail;
@@ -228,6 +260,36 @@ export interface ChapterContent {
 }
 
 /**
+ * ChapterSummary 是目录「详细（显示摘要）」模式的一章摘要
+ * （reader/item_summary/mget/v1/ 的 summary_item_data 一条，
+ * 官方 CatalogAigcHelper 以 100 章/批拉取；2026-12-26 匿名实测
+ * code=0、每章约 300 字、返回顺序与请求顺序无关、按 ItemID 对齐）。
+ * IsReview 为真时官方不展示该摘要（审核中），调用方应同样隐藏。
+ */
+export interface ChapterSummary {
+  item_id: string;
+  summary?: string;
+  is_review: boolean;
+}
+
+/**
+ * CommentImage 是评论/剧评/书评里的一张附图（表情包贴纸或配图，官方
+ * SaaSComment 的 image_data）：URL 是列表展示用的缩略图（commentapi
+ * 的 image_data_list.image_data[].web_uri，300 宽；小说 ugc 的
+ * image_data[].web_uri / image_url[] 同口径），FullURL 是点开看大图
+ * 的原图（expand_web_url / expand_image_url[]，缺失时与 URL 相同）。
+ * 两者都是带签名的 .heic 链接（有过期时间），Width/Height 是原图
+ * 尺寸，服务端给了才填（小说 ugc 实测为 0）。纯贴纸评论正文为空、
+ * 只有 Images，调用方不能按 Text 为空丢弃整条。
+ */
+export interface CommentImage {
+  url: string;
+  full_url?: string;
+  width?: number;
+  height?: number;
+}
+
+/**
  * CommentItem 是评论/弹幕一体流（comment_type 20）里的一条。
  * Text 是正文，OffsetMs 是它在分集时间轴上的毫秒位置（弹幕形态），
  * DiggCount 是点赞数（评论形态按它降序排列）。上游不下发昵称和头像，
@@ -257,8 +319,15 @@ export interface CommentPage {
 
 /**
  * CommentPanelItem 是官方评论面板流里的一条评论：带评论 id、作者昵称与
- * 头像、点赞数、回复数与发布时间（Unix 秒）。与 CommentItem（弹幕流派生，
- * 无昵称/头像、服务端采样）是两条不同的流，见 Client.CommentPanelList。
+ * 头像、点赞数、回复数与发布时间（CreateTimestamp，Unix 秒，UI 据此
+ * 做相对时间分档）。与 CommentItem（弹幕流派生，无昵称/头像、服务端
+ * 采样）是两条不同的流，见 Client.CommentPanelList。
+ * 回复流条目（CommentReplyList / SeriesReviewReplies）另带被回指认：
+ * ReplyToCommentID 是根评论 id，ReplyToReplyID 是被回的具体回复 id
+ * （二级为空、三级非空，三级之间互回也平铺在同一三级列表），
+ * ReplyToUserID/ReplyToNickname 是被回者（reply_to_user_info，
+ * 二级为空对象故为空串）。ReplyCount 是该条下挂的下一层回复数，
+ * >0 时可用本条 id 再调一次回复流取三级（见 SeriesReviewReplies）。
  */
 export interface CommentPanelItem {
   id: string;
@@ -270,6 +339,15 @@ export interface CommentPanelItem {
   reply_count?: number;
   create_timestamp?: number;
   offset_ms?: number;
+  reply_to_comment_id?: string;
+  reply_to_reply_id?: string;
+  reply_to_user_id?: string;
+  reply_to_nickname?: string;
+  /**
+   * Images 是附图/表情包贴纸（common.content.image_data_list），
+   * 纯贴纸评论 Text 为空、只有这一项。
+   */
+  images?: CommentImage[];
 }
 
 /**
@@ -833,6 +911,11 @@ export interface NovelComment {
   level: number;
   service_id: number;
   replies?: NovelCommentReply[];
+  /**
+   * Images 是附图/表情包贴纸（条目顶层 image_data，另有平行的
+   * image_url/expand_image_url 数组，2026-12-25 样本实测）。
+   */
+  images?: CommentImage[];
 }
 
 /**
@@ -850,17 +933,56 @@ export interface NovelCommentPage {
 }
 
 /**
- * NovelCommentReply 是书评条目内嵌的回复预览（detail_reply_list 一条）。
+ * NovelCommentReply 是一条小说评论回复：书评条目内嵌预览
+ * （detail_reply_list）、二级全量列表（NovelBookCommentReplies）与
+ * 三级全量列表（NovelBookReplyReplies）共用同一形状，2026-12-25
+ * 匿名实测。CreateTimestamp 是 Unix 秒，UI 据此做相对时间分档。
+ * ReplyCount 是该条下挂的三级回复数（服务端字段 reply_cnt；三级
+ * 条目恒 0——三级之间互回仍平铺在同一三级列表里，靠
+ * ReplyToReplyID 指认被回的那条，服务端 level 恒为 2 不区分）。
+ * ReplyToCommentID 二级时是父书评 id、三级时是锚定的二级 id；
+ * ReplyToReplyID 为 "0"/空表示直接回锚点，非空是被回的具体回复
+ * id（其作者名服务端不下发，调用方按 id 在同列表/锚点里查）。
+ * SubReplies 是服务端随二级条目下发的三级预览（sub_reply，
+ * 实测至多 10 条，顺序原样保留上游），全量走 NovelBookReplyReplies。
  */
 export interface NovelCommentReply {
   id: string;
   text: string;
   digg_count: number;
+  reply_count: number;
   create_timestamp: number;
   user_id?: string;
   user_name?: string;
   user_avatar?: string;
+  level?: number;
+  service_id?: number;
   reply_to_comment_id?: string;
+  reply_to_reply_id?: string;
+  sub_replies?: NovelCommentReply[];
+  /**
+   * Images 是附图/表情包贴纸（条目顶层 image_data/image_url），
+   * 纯贴纸回复 Text 为空、只有这一项。
+   */
+  images?: CommentImage[];
+}
+
+/**
+ * NovelReplyPage 是二级/三级回复全量列表的一页。翻页把
+ * NextOffset 填回 NovelCommentReplyOptions.Offset；HasMore 为假即
+ * 到底。Total 是该层总数（二级=data.reply_count，三级=
+ * data.count），与父条目 ReplyCount 同口径。Items 顺序原样
+ * 保留上游（二级热度序分页、三级服务端时间正序分页），解析层
+ * 不重排；跨页拼全量按返回先后拼接、只按 id 去重保留首次
+ * 位置。注意逐页反转≠全局倒序：每页单独反转再拼接会在页
+ * 边界形成分块倒挂；全局反转上游序也不等于时间正序（热度
+ * 混排），两者都不做。
+ */
+export interface NovelReplyPage {
+  items: NovelCommentReply[];
+  total: number;
+  has_more: boolean;
+  next_offset: number;
 }
 
 /**
@@ -1400,6 +1522,55 @@ export interface SeriesSummary {
 }
 
 /**
+ * ShareInfo 是官方分享面板点开时服务端现生成的分享载荷
+ * （GET /reading/user/share/info/v1/，见 sdk.ShareInfo）。
+ * 字段原样透传上游 ShareInfo/ShareBookInfo，调用方按官方
+ * 组装口径拼 title/desc/link/image，不要自己造短链：
+ *   - 小说 title = Text 非空取 Text，否则「推荐一本好书《BookName》」；
+ *     desc = SubText 非空取 SubText，否则 BookAbstract；
+ *     image = ThumbURL；link = ShareURL（ShortURL 为短链形态）。
+ *   - 短剧 title = BookTitleFmt 以剧名格式化（如「跟我一起免费看
+ *     《%s》」），缺失时同式兜底；desc = SubText 或 BookAbstract；
+ *     image = ThumbURL；link = ShareURL。
+ *
+ * ClipboardText 是官方「复制链接」整段文案（含口令/短链），
+ * CopyLinkText 是复制链接标题文案。Schema 是唤起官方 App 的
+ * dragon8662:// 深链，第三方分享不要用它当 link（微信打不开）。
+ * DetailOptShareURL、PosterWithQRCodeText、PosterNoQRCodeText、
+ * WeiboShareText、ScreenshotURL 是官方详情/海报/微博/截图分享
+ * 字段，原样透传，上游未下发时为空。
+ */
+export interface ShareInfo {
+  text?: string;
+  sub_text?: string;
+  share_url?: string;
+  short_url?: string;
+  detail_opt_share_url?: string;
+  schema?: string;
+  clipboard_text?: string;
+  copy_link_text?: string;
+  cover_url?: string;
+  poster_cover_url?: string;
+  video_cover_url?: string;
+  screenshot_url?: string;
+  poster_with_qrcode_text?: string;
+  poster_no_qrcode_text?: string;
+  weibo_share_text?: string;
+  unique_share_id?: string;
+  has_landing_page: boolean;
+  status: number;
+  book_id?: string;
+  book_name?: string;
+  book_title_fmt?: string;
+  book_abstract?: string;
+  thumb_url?: string;
+  author?: string;
+  category?: string;
+  tags?: string;
+  serial_count: number;
+}
+
+/**
  * ShortFilterPage 是符合筛选条件的短剧的一页。
  */
 export interface ShortFilterPage {
@@ -1739,5 +1910,42 @@ export interface BookDirectoryOptions {
 export interface NovelCommentOptions {
   offset?: number;
   count?: number;
+}
+
+/**
+ * NovelCommentReplyOptions 是二级/三级回复全量列表的一页请求。
+ * Offset 是上一页给出的 NextOffset（首页 0）；Count <=0 时用 20
+ * （服务端 50/页实测可取，热帖建议 50 减少往返）。ServiceID 取
+ * 父条目的 ServiceID（书评实测 2、章评 4），服务端必传、缺失回
+ * 101003；<=0 时按书评的 2 发送。
+ */
+export interface NovelCommentReplyOptions {
+  offset?: number;
+  count?: number;
+  service_id?: number;
+}
+
+/**
+ * ShareInfoOptions 是 ShareInfo 的请求参数，口径对齐官方
+ * Java 层构造（参考实现，未复制代码）：
+ *   - 小说/有声：ShareType + GroupID=book_id 即可，官方不带
+ *     entrance；有声另可带 ToneID。
+ *   - 短剧：ShareTypeVideo + GroupID=series_id，另带 AlbumID、
+ *     CurrentChapterID=当前集 episode_id、FirstChapterID=首集
+ *     episode_id、Entrance（如 video_detail_share_button /
+ *     video_player_share_button）、ShareTimestamp。
+ */
+export interface ShareInfoOptions {
+  share_type?: number;
+  group_id?: string;
+  album_id?: string;
+  current_chapter_id?: string;
+  first_chapter_id?: string;
+  entrance?: string;
+  tone_id?: number;
+  share_timestamp?: number;
+  share_channel?: string;
+  only_share_status?: boolean;
+  item_id?: string;
 }
 

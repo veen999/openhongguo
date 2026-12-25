@@ -59,6 +59,43 @@ func isHeicURL(u string) bool {
 	return strings.HasSuffix(strings.ToLower(u), ".heic")
 }
 
+// heicAvatarFallback 处理只有 .heic 版的头像链接。小说 ugc 评论的
+// user_avatar 与 expand_user_avatar 实测（2026-12-25
+// probe-reviews2）经常是同一个无签名 byteimg 链接
+// （…/img/novel-static/<hash>~tplv-obj.heic，默认头像），没有
+// jpeg/png 版字段可换；此前直接丢弃成空串，App 只剩首字占位。
+// byteimg/fqnovelpic 的 ~tplv- 模板靠扩展名选输出格式——同模板
+// .heic/.png 成对下发有实测样本（…~tplv-1yzifmftcy-expand:200:0:0
+// 的 user_avatar=.heic、expand_user_avatar=.png）——故无签名时把
+// 扩展名换成 .png 取同图。带签名的链接改路径会使签名失效
+// （x-signature 覆盖路径），且签名头像通常另有 expand 的 jpeg
+// 版，这类只剩 .heic 时仍返回空串走首字兜底，不下发必失败的
+// 链接。非 tplv 模板的 .heic 同理不臆测格式转换。
+func heicAvatarFallback(u string) string {
+	if !isHeicURL(u) {
+		return u
+	}
+	if strings.Contains(u, "x-signature=") || strings.Contains(u, "signature=") {
+		return ""
+	}
+	path, query := u, ""
+	if i := strings.Index(u, "?"); i >= 0 {
+		path, query = u[:i], u[i:]
+	}
+	host := path
+	if i := strings.Index(host, "://"); i >= 0 {
+		host = host[i+3:]
+	}
+	if i := strings.Index(host, "/"); i >= 0 {
+		host = host[:i]
+	}
+	if !strings.Contains(path, "~tplv-") ||
+		!(strings.HasSuffix(host, "byteimg.com") || strings.HasSuffix(host, "fqnovelpic.com")) {
+		return ""
+	}
+	return path[:len(path)-len(".heic")] + ".png" + query
+}
+
 // chineseNumberValue 解析一..九十九类的中文数字（季号够用，兼顾百位）。
 func chineseNumberValue(s string) int {
 	digits := map[rune]int{'一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
@@ -2973,12 +3010,17 @@ func panelBaseInfo(raw json.RawMessage) (string, string) {
 	nick := str("user_name", "nickname", "nick_name", "name")
 	avatar := str("user_avatar", "expand_user_avatar", "avatar_url", "avatar_thumb_url", "avatar_medium_url")
 	// user_avatar 有时是 .heic 链接（如剧评出品方头像），Coil 解不出会
-	// 留一个空色块；改取 expand_user_avatar 的 jpeg 版，取不到则留空
-	// （调用方按昵称首字兜底）。
+	// 留一个空色块；改取 expand_user_avatar 的 jpeg 版。expand 也是
+	// .heic 时（小说 ugc 默认头像两字段同为无签名 .heic）走
+	// heicAvatarFallback 换 .png 模板，仍不行才留空（调用方按昵称
+	// 首字兜底）。
 	if isHeicURL(avatar) {
-		avatar = str("expand_user_avatar", "avatar_url", "avatar_thumb_url", "avatar_medium_url")
-		if isHeicURL(avatar) {
-			avatar = ""
+		if alt := str("expand_user_avatar", "avatar_url", "avatar_thumb_url", "avatar_medium_url"); alt != "" && !isHeicURL(alt) {
+			avatar = alt
+		} else if alt != "" {
+			avatar = heicAvatarFallback(alt)
+		} else {
+			avatar = heicAvatarFallback(avatar)
 		}
 	}
 	avatar = httpsURL(avatar)
@@ -3005,6 +3047,8 @@ func panelBaseInfo(raw json.RawMessage) (string, string) {
 				break
 			}
 		}
+		// 对象形头像同样过 https + .heic 兜底，不下发必失败的链接。
+		avatar = httpsURL(heicAvatarFallback(avatar))
 	}
 	return nick, avatar
 }

@@ -24,6 +24,21 @@ Album 是多季的合集，来自 /novel/player/album_detail/v1/。
 | `season_count` | `seasonCount` | int |  |
 | `seasons` | `seasons` | [Season](#season) 列表 |  |
 
+### BookAdaptation
+
+BookAdaptation 是一本小说的一部改编作品（阅读器「更多改编」recommend_data_plan source=5 的 show_type=376「关联作品」格 video_data 一条）：SeriesID 可直接进短剧详情；ContentType 是上游 content_type（1004=漫剧、1/7=短剧，见 ContentType 枚举）；Score 是服务端评分原文（如 "8.3"，官方面板作推荐值展示）；PlayCount 是 play_cnt；EpisodeCount 为 0 表示预约/未上线壳。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `series_id` | `seriesId` | string |  |
+| `title` | `title` | string |  |
+| `cover` | `cover` | string |  |
+| `content_type` | `contentType` | int |  |
+| `episode_count` | `episodeCount` | int |  |
+| `score` | `score` | string |  |
+| `play_count` | `playCount` | int64 |  |
+| `vertical` | `vertical` | bool |  |
+
 ### BookDetail
 
 BookDetail 是一本小说的详情本体（bookapi/detail/v1/，2026-12-23 匿名实测 code=0；目录 all_items 的 book_info 同形）。TotalPrice / IsPubPay 只是展示元数据：匿名正文全通实测已证它们不拦截阅读，不得用作门控或付费墙文案依据。
@@ -62,6 +77,8 @@ BookDetail 是一本小说的详情本体（bookapi/detail/v1/，2026-12-23 匿�
 | `last_chapter_item_id` | `lastChapterItemId` | string |  |
 | `last_chapter_title` | `lastChapterTitle` | string |  |
 | `last_chapter_update_time` | `lastChapterUpdateTime` | int64 | LastChapterUpdateTime 是 last_chapter_update_time（Unix 秒）。 |
+| `keep_publish_days` | `keepPublishDays` | int | KeepPublishDays / LastPublishTime 是 keep_publish_days / last_publish_time：官方目录头行「连载至N章 · 连续更新N天」的入参（TabCatalogFragment 传 isSerial/lastPublishTime/ keepPublishDays/serialCount，2026-12-26 匿名实测连载书 keep_publish_days=1018、完结书为 0 且无 keep_update_days）。CreationStatus 语义：0=已完结、1=连载中、4=停更（BookCreationStatus 枚举），isSerial 含停更与未知值。 |
+| `last_publish_time` | `lastPublishTime` | int64 |  |
 | `related_audio_book_id` | `relatedAudioBookId` | string | RelatedAudioBookID 是 related_audio_book_id（"0"/空 = 无独立有声书；真人主播挂在该 id 下，见 ToneInfo）。 |
 | `tts_status` | `ttsStatus` | int |  |
 | `tones` | `tones` | int 列表 | Tones 是 tones 字段拆出的 TTS 音色 id（详情面口径，完整音色表走 ToneInfo）。 |
@@ -153,6 +170,27 @@ ChapterContent 是一章小说的正文，已经解密并解压。HTML 是服务
 | `real_chapter_order` | `realChapterOrder` | int |  |
 | `progress_rate` | `progressRate` | float |  |
 
+### ChapterSummary
+
+ChapterSummary 是目录「详细（显示摘要）」模式的一章摘要（reader/item_summary/mget/v1/ 的 summary_item_data 一条，官方 CatalogAigcHelper 以 100 章/批拉取；2026-12-26 匿名实测 code=0、每章约 300 字、返回顺序与请求顺序无关、按 ItemID 对齐）。IsReview 为真时官方不展示该摘要（审核中），调用方应同样隐藏。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `item_id` | `itemId` | string |  |
+| `summary` | `summary` | string |  |
+| `is_review` | `isReview` | bool |  |
+
+### CommentImage
+
+CommentImage 是评论/剧评/书评里的一张附图（表情包贴纸或配图，官方 SaaSComment 的 image_data）：URL 是列表展示用的缩略图（commentapi 的 image_data_list.image_data[].web_uri，300 宽；小说 ugc 的 image_data[].web_uri / image_url[] 同口径），FullURL 是点开看大图的原图（expand_web_url / expand_image_url[]，缺失时与 URL 相同）。两者都是带签名的 .heic 链接（有过期时间），Width/Height 是原图尺寸，服务端给了才填（小说 ugc 实测为 0）。纯贴纸评论正文为空、只有 Images，调用方不能按 Text 为空丢弃整条。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `url` | `url` | string |  |
+| `full_url` | `fullUrl` | string |  |
+| `width` | `width` | int |  |
+| `height` | `height` | int |  |
+
 ### CommentItem
 
 CommentItem 是评论/弹幕一体流（comment_type 20）里的一条。Text 是正文，OffsetMs 是它在分集时间轴上的毫秒位置（弹幕形态），DiggCount 是点赞数（评论形态按它降序排列）。上游不下发昵称和头像，只有 UserID；显示名由调用方按需生成（例如「剧友」加 UserID 后 4 位）。
@@ -178,7 +216,7 @@ CommentPage 是 comment/list 的一个时间窗口。Cursor 是服务端给出�
 
 ### CommentPanelItem
 
-CommentPanelItem 是官方评论面板流里的一条评论：带评论 id、作者昵称与头像、点赞数、回复数与发布时间（Unix 秒）。与 CommentItem（弹幕流派生，无昵称/头像、服务端采样）是两条不同的流，见 Client.CommentPanelList。
+CommentPanelItem 是官方评论面板流里的一条评论：带评论 id、作者昵称与头像、点赞数、回复数与发布时间（CreateTimestamp，Unix 秒，UI 据此做相对时间分档）。与 CommentItem（弹幕流派生，无昵称/头像、服务端采样）是两条不同的流，见 Client.CommentPanelList。回复流条目（CommentReplyList / SeriesReviewReplies）另带被回指认：ReplyToCommentID 是根评论 id，ReplyToReplyID 是被回的具体回复 id（二级为空、三级非空，三级之间互回也平铺在同一三级列表），ReplyToUserID/ReplyToNickname 是被回者（reply_to_user_info，二级为空对象故为空串）。ReplyCount 是该条下挂的下一层回复数，>0 时可用本条 id 再调一次回复流取三级（见 SeriesReviewReplies）。
 
 | 字段 | 驼峰 | 类型 | 说明 |
 |---|---|---|---|
@@ -191,6 +229,11 @@ CommentPanelItem 是官方评论面板流里的一条评论：带评论 id、作
 | `reply_count` | `replyCount` | int64 |  |
 | `create_timestamp` | `createTimestamp` | int64 |  |
 | `offset_ms` | `offsetMs` | int64 |  |
+| `reply_to_comment_id` | `replyToCommentId` | string |  |
+| `reply_to_reply_id` | `replyToReplyId` | string |  |
+| `reply_to_user_id` | `replyToUserId` | string |  |
+| `reply_to_nickname` | `replyToNickname` | string |  |
+| `images` | `images` | [CommentImage](#commentimage) 列表 | Images 是附图/表情包贴纸（common.content.image_data_list），纯贴纸评论 Text 为空、只有这一项。 |
 
 ### CommentPanelPage
 
@@ -559,6 +602,7 @@ NovelComment 是小说书评/章评一条（ugc/novel_comment/{book,item}/v1/，
 | `level` | `level` | int |  |
 | `service_id` | `serviceId` | int |  |
 | `replies` | `replies` | [NovelCommentReply](#novelcommentreply) 列表 |  |
+| `images` | `images` | [CommentImage](#commentimage) 列表 | Images 是附图/表情包贴纸（条目顶层 image_data，另有平行的 image_url/expand_image_url 数组，2026-12-25 样本实测）。 |
 
 ### NovelCommentPage
 
@@ -575,18 +619,35 @@ NovelCommentPage 是书评/章评一页。翻页把 NextOffset 填回 NovelComme
 
 ### NovelCommentReply
 
-NovelCommentReply 是书评条目内嵌的回复预览（detail_reply_list 一条）。
+NovelCommentReply 是一条小说评论回复：书评条目内嵌预览（detail_reply_list）、二级全量列表（NovelBookCommentReplies）与三级全量列表（NovelBookReplyReplies）共用同一形状，2026-12-25 匿名实测。CreateTimestamp 是 Unix 秒，UI 据此做相对时间分档。ReplyCount 是该条下挂的三级回复数（服务端字段 reply_cnt；三级条目恒 0——三级之间互回仍平铺在同一三级列表里，靠 ReplyToReplyID 指认被回的那条，服务端 level 恒为 2 不区分）。ReplyToCommentID 二级时是父书评 id、三级时是锚定的二级 id；ReplyToReplyID 为 "0"/空表示直接回锚点，非空是被回的具体回复 id（其作者名服务端不下发，调用方按 id 在同列表/锚点里查）。SubReplies 是服务端随二级条目下发的三级预览（sub_reply，实测至多 10 条，顺序原样保留上游），全量走 NovelBookReplyReplies。
 
 | 字段 | 驼峰 | 类型 | 说明 |
 |---|---|---|---|
 | `id` | `id` | string |  |
 | `text` | `text` | string |  |
 | `digg_count` | `diggCount` | int64 |  |
+| `reply_count` | `replyCount` | int64 |  |
 | `create_timestamp` | `createTimestamp` | int64 |  |
 | `user_id` | `userId` | string |  |
 | `user_name` | `userName` | string |  |
 | `user_avatar` | `userAvatar` | string |  |
+| `level` | `level` | int |  |
+| `service_id` | `serviceId` | int |  |
 | `reply_to_comment_id` | `replyToCommentId` | string |  |
+| `reply_to_reply_id` | `replyToReplyId` | string |  |
+| `sub_replies` | `subReplies` | [NovelCommentReply](#novelcommentreply) 列表 |  |
+| `images` | `images` | [CommentImage](#commentimage) 列表 | Images 是附图/表情包贴纸（条目顶层 image_data/image_url），纯贴纸回复 Text 为空、只有这一项。 |
+
+### NovelReplyPage
+
+NovelReplyPage 是二级/三级回复全量列表的一页。翻页把 NextOffset 填回 NovelCommentReplyOptions.Offset；HasMore 为假即到底。Total 是该层总数（二级=data.reply_count，三级= data.count），与父条目 ReplyCount 同口径。Items 顺序原样保留上游（二级热度序分页、三级服务端时间正序分页），解析层不重排；跨页拼全量按返回先后拼接、只按 id 去重保留首次位置。注意逐页反转≠全局倒序：每页单独反转再拼接会在页边界形成分块倒挂；全局反转上游序也不等于时间正序（热度混排），两者都不做。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `items` | `items` | [NovelCommentReply](#novelcommentreply) 列表 |  |
+| `total` | `total` | int64 |  |
+| `has_more` | `hasMore` | bool |  |
+| `next_offset` | `nextOffset` | int |  |
 
 ### NovelStatus
 
@@ -948,6 +1009,42 @@ SeriesSummary 是公开目录中的一行。ID 和标题是稳定字段。
 | `total_price` | `totalPrice` | int64 | TotalPrice 是书籍的整本币价（total_price），>0 表示该书参与金币付费；0 表示免费。只在书籍列表面（分类落地页）填充。 |
 | `audio_book_ids` | `audioBookIds` | string 列表 | AudioBookIDs 是该小说关联的真人有声书 book_id 列表（related_audio_bookids），只在书籍列表面填充。 |
 
+### ShareInfo
+
+ShareInfo 是官方分享面板点开时服务端现生成的分享载荷（GET /reading/user/share/info/v1/，见 sdk.ShareInfo）。字段原样透传上游 ShareInfo/ShareBookInfo，调用方按官方组装口径拼 title/desc/link/image，不要自己造短链：- 小说 title = Text 非空取 Text，否则「推荐一本好书《BookName》」；desc = SubText 非空取 SubText，否则 BookAbstract；image = ThumbURL；link = ShareURL（ShortURL 为短链形态）。- 短剧 title = BookTitleFmt 以剧名格式化（如「跟我一起免费看《%s》」），缺失时同式兜底；desc = SubText 或 BookAbstract；image = ThumbURL；link = ShareURL。
+
+ClipboardText 是官方「复制链接」整段文案（含口令/短链），CopyLinkText 是复制链接标题文案。Schema 是唤起官方 App 的 dragon8662:// 深链，第三方分享不要用它当 link（微信打不开）。DetailOptShareURL、PosterWithQRCodeText、PosterNoQRCodeText、WeiboShareText、ScreenshotURL 是官方详情/海报/微博/截图分享字段，原样透传，上游未下发时为空。
+
+| 字段 | 驼峰 | 类型 | 说明 |
+|---|---|---|---|
+| `text` | `text` | string |  |
+| `sub_text` | `subText` | string |  |
+| `share_url` | `shareUrl` | string |  |
+| `short_url` | `shortUrl` | string |  |
+| `detail_opt_share_url` | `detailOptShareUrl` | string |  |
+| `schema` | `schema` | string |  |
+| `clipboard_text` | `clipboardText` | string |  |
+| `copy_link_text` | `copyLinkText` | string |  |
+| `cover_url` | `coverUrl` | string |  |
+| `poster_cover_url` | `posterCoverUrl` | string |  |
+| `video_cover_url` | `videoCoverUrl` | string |  |
+| `screenshot_url` | `screenshotUrl` | string |  |
+| `poster_with_qrcode_text` | `posterWithQrcodeText` | string |  |
+| `poster_no_qrcode_text` | `posterNoQrcodeText` | string |  |
+| `weibo_share_text` | `weiboShareText` | string |  |
+| `unique_share_id` | `uniqueShareId` | string |  |
+| `has_landing_page` | `hasLandingPage` | bool |  |
+| `status` | `status` | int |  |
+| `book_id` | `bookId` | string |  |
+| `book_name` | `bookName` | string |  |
+| `book_title_fmt` | `bookTitleFmt` | string |  |
+| `book_abstract` | `bookAbstract` | string |  |
+| `thumb_url` | `thumbUrl` | string |  |
+| `author` | `author` | string |  |
+| `category` | `category` | string |  |
+| `tags` | `tags` | string |  |
+| `serial_count` | `serialCount` | int |  |
+
 ### ShortFilterPage
 
 ShortFilterPage 是符合筛选条件的短剧的一页。
@@ -1209,3 +1306,31 @@ NovelCommentOptions 是书评/章评一页请求。Offset 是上一页给出的 
 |---|---|---|
 | `offset` | int |  |
 | `count` | int |  |
+
+### NovelCommentReplyOptions
+
+NovelCommentReplyOptions 是二级/三级回复全量列表的一页请求。Offset 是上一页给出的 NextOffset（首页 0）；Count <=0 时用 20（服务端 50/页实测可取，热帖建议 50 减少往返）。ServiceID 取父条目的 ServiceID（书评实测 2、章评 4），服务端必传、缺失回 101003；<=0 时按书评的 2 发送。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `offset` | int |  |
+| `count` | int |  |
+| `service_id` | int |  |
+
+### ShareInfoOptions
+
+ShareInfoOptions 是 ShareInfo 的请求参数，口径对齐官方 Java 层构造（参考实现，未复制代码）：- 小说/有声：ShareType + GroupID=book_id 即可，官方不带 entrance；有声另可带 ToneID。- 短剧：ShareTypeVideo + GroupID=series_id，另带 AlbumID、CurrentChapterID=当前集 episode_id、FirstChapterID=首集 episode_id、Entrance（如 video_detail_share_button / video_player_share_button）、ShareTimestamp。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `share_type` | int |  |
+| `group_id` | string |  |
+| `album_id` | string |  |
+| `current_chapter_id` | string |  |
+| `first_chapter_id` | string |  |
+| `entrance` | string |  |
+| `tone_id` | int64 |  |
+| `share_timestamp` | int64 |  |
+| `share_channel` | string |  |
+| `only_share_status` | bool 或 null |  |
+| `item_id` | string |  |

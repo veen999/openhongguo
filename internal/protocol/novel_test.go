@@ -167,3 +167,90 @@ func TestParseNovelReplyReplies(t *testing.T) {
 		t.Fatal("code 101003 should error")
 	}
 }
+
+// 小说 ugc 头像实测形态（2026-12-25 probe-reviews2）：user_avatar
+// 与 expand_user_avatar 同为无签名 byteimg .heic（默认头像），必须
+// 换 .png 模板下发，不能丢弃成空串；expand 有 jpeg/png 版时优先
+// 用它；签名 .heic 改路径会破签名，只剩它时留空走首字兜底。
+func TestNovelCommentAvatarHeicFallback(t *testing.T) {
+	raw := []byte(`{"code":0,"data":{"comment_cnt":3,"comment":[` +
+		`{"comment_id":"1","text":"甲","user_info":{"user_id":"7","user_name":"用户7",` +
+		`"user_avatar":"https://p3-novel.byteimg.com/img/novel-static/51cdc818263941cb8985f97b486ddd11~tplv-obj.heic",` +
+		`"expand_user_avatar":"https://p3-novel.byteimg.com/img/novel-static/51cdc818263941cb8985f97b486ddd11~tplv-obj.heic"},` +
+		`"detail_reply_list":[{"reply_id":"11","text":"回复","user_info":{"user_name":"用户8",` +
+		`"user_avatar":"https://p3-novel.byteimg.com/img/novel-static/51cdc818263941cb8985f97b486ddd11~tplv-obj.heic",` +
+		`"expand_user_avatar":"https://p3-novel.byteimg.com/img/novel-static/51cdc818263941cb8985f97b486ddd11~tplv-obj.heic"}}]},` +
+		`{"comment_id":"2","text":"乙","user_info":{"user_name":"乙",` +
+		`"user_avatar":"http://p3-reading-sign.fqnovelpic.com/tos-cn-i-x/abc~tplv-s85hriknmn-jpeg-v1:144:0.heic?lk3s=k&x-signature=s",` +
+		`"expand_user_avatar":"http://p3-reading-sign.fqnovelpic.com/tos-cn-i-x/abc~tplv-s85hriknmn-jpeg.jpeg?lk3s=k&x-signature=t"}},` +
+		`{"comment_id":"3","text":"丙","user_info":{"user_name":"丙",` +
+		`"user_avatar":"https://p3-reading-sign.fqnovelpic.com/tos-cn-i-x/def~tplv-s85hriknmn-jpeg-v1:144:0.heic?lk3s=k&x-signature=s",` +
+		`"expand_user_avatar":"https://p3-reading-sign.fqnovelpic.com/tos-cn-i-x/def~tplv-s85hriknmn-jpeg-v1:144:0.heic?lk3s=k&x-signature=s"}}]}}`)
+	page, err := ParseNovelCommentPage(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 3 {
+		t.Fatalf("items = %+v", page.Items)
+	}
+	wantPNG := "https://p3-novel.byteimg.com/img/novel-static/51cdc818263941cb8985f97b486ddd11~tplv-obj.png"
+	if page.Items[0].UserAvatar != wantPNG {
+		t.Fatalf("default avatar = %q, want %q", page.Items[0].UserAvatar, wantPNG)
+	}
+	if len(page.Items[0].Replies) != 1 || page.Items[0].Replies[0].UserAvatar != wantPNG {
+		t.Fatalf("reply avatar = %+v, want %q", page.Items[0].Replies, wantPNG)
+	}
+	wantJPEG := "https://p3-reading-sign.fqnovelpic.com/tos-cn-i-x/abc~tplv-s85hriknmn-jpeg.jpeg?lk3s=k&x-signature=t"
+	if page.Items[1].UserAvatar != wantJPEG {
+		t.Fatalf("expand jpeg avatar = %q, want %q", page.Items[1].UserAvatar, wantJPEG)
+	}
+	if page.Items[2].UserAvatar != "" {
+		t.Fatalf("signed heic-only avatar = %q, want empty", page.Items[2].UserAvatar)
+	}
+}
+
+func TestParseBookDetailKeepPublishFields(t *testing.T) {
+	// 2026-12-26 匿名实测形状：连载书 keep_publish_days/last_publish_time
+	// 为数字串，creation_status=1；完结书 keep_publish_days="0"。
+	d, err := ParseBookDetail([]byte(`{"code":0,"data":{"book_id":"7346057588347259929",` +
+		`"creation_status":"1","serial_count":"2137","keep_publish_days":"1018",` +
+		`"last_publish_time":"1798214550","abstract":"简介","sub_abstract":"短简介"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.KeepPublishDays != 1018 || d.LastPublishTime != 1798214550 || d.CreationStatus != 1 || d.SerialCount != 2137 {
+		t.Fatalf("detail = %+v", d)
+	}
+}
+
+func TestParseBookDirectoryDropsPerChapterCatalog(t *testing.T) {
+	// 《序列：吃神者》实测：catalog_data 是逐章条目而非分卷。
+	dir, err := ParseBookDirectory([]byte(`{"code":0,"data":{"book_info":{"book_id":"1234567890"},` +
+		`"item_data_list":[{"item_id":"1111","title":"第1章","volume_name":"第一卷：默认","chapter_word_number":3031,"first_pass_time":1710387544}],` +
+		`"catalog_data":[{"catalog_id":"1111","catalog_title":"第1章","item_id":"1111"},` +
+		`{"catalog_id":"9001","catalog_title":"上卷","item_id":"1111,1112"}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dir.Volumes) != 1 || dir.Volumes[0].Title != "上卷" {
+		t.Fatalf("volumes = %+v", dir.Volumes)
+	}
+	if dir.Chapters[0].VolumeName != "第一卷：默认" || dir.Chapters[0].WordNumber != 3031 || dir.Chapters[0].FirstPassTime != 1710387544 {
+		t.Fatalf("chapter = %+v", dir.Chapters[0])
+	}
+}
+
+func TestParseChapterSummaries(t *testing.T) {
+	items, err := ParseChapterSummaries([]byte(`{"code":0,"message":"SUCCESS","data":{"summary_item_data":[` +
+		`{"item_id":"2222","summary":"乙摘要","is_review":true},` +
+		`{"item_id":"1111","summary":"甲摘要","is_review":false},{"item_id":"","summary":"丢"}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].ItemID != "2222" || !items[0].IsReview || items[1].Summary != "甲摘要" {
+		t.Fatalf("items = %+v", items)
+	}
+	if _, err := ParseChapterSummaries([]byte(`{"code":101003,"message":"bad"}`)); err == nil {
+		t.Fatal("non-zero code must error")
+	}
+}

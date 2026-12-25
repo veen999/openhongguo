@@ -438,6 +438,13 @@ var methods = map[string]method{
 	"bookAdaptations": oneString(func(ctx context.Context, c *sdk.Client, id string) (any, error) {
 		return c.BookAdaptations(ctx, id)
 	}),
+	"shareInfo": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
+		var o sdk.ShareInfoOptions
+		if err := arg(a, 0, &o); err != nil {
+			return nil, err
+		}
+		return c.ShareInfo(ctx, o)
+	},
 	"bookDirectory": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
 		var bookID string
 		var o sdk.BookDirectoryOptions
@@ -445,6 +452,14 @@ var methods = map[string]method{
 			return nil, err
 		}
 		return c.BookDirectory(ctx, bookID, o)
+	},
+	"chapterSummaries": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
+		var bookID string
+		var itemIDs []string
+		if err := args2(a, &bookID, &itemIDs); err != nil {
+			return nil, err
+		}
+		return c.ChapterSummaries(ctx, bookID, itemIDs)
 	},
 	"novelBookComments": func(ctx context.Context, c *sdk.Client, a []json.RawMessage) (any, error) {
 		var bookID string

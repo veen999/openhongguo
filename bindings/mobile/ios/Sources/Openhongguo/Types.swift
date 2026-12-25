@@ -139,6 +139,15 @@ public struct BookDetail: Codable, Hashable, Sendable {
     public var lastChapterTitle: String
     /// LastChapterUpdateTime 是 last_chapter_update_time（Unix 秒）。
     public var lastChapterUpdateTime: Int
+    /// KeepPublishDays / LastPublishTime 是 keep_publish_days /
+    /// last_publish_time：官方目录头行「连载至N章 · 连续更新N天」
+    /// 的入参（TabCatalogFragment 传 isSerial/lastPublishTime/
+    /// keepPublishDays/serialCount，2026-12-26 匿名实测连载书
+    /// keep_publish_days=1018、完结书为 0 且无 keep_update_days）。
+    /// CreationStatus 语义：0=已完结、1=连载中、4=停更
+    /// （BookCreationStatus 枚举），isSerial 含停更与未知值。
+    public var keepPublishDays: Int
+    public var lastPublishTime: Int
     /// RelatedAudioBookID 是 related_audio_book_id（"0"/空 = 无独立
     /// 有声书；真人主播挂在该 id 下，见 ToneInfo）。
     public var relatedAudioBookId: String
@@ -152,7 +161,7 @@ public struct BookDetail: Codable, Hashable, Sendable {
     public var isbn: String
     public var roles: [String]
 
-    public init(id: String = "", title: String = "", author: String = "", authorId: String = "", authorAvatar: String = "", abstract: String = "", subAbstract: String = "", cover: String = "", detailCover: String = "", category: String = "", completeCategory: String = "", tags: [String] = [], genre: Int = 0, genreType: Int = 0, gender: Int = 0, creationStatus: Int = 0, updateStatus: Int = 0, status: Int = 0, serialCount: Int = 0, chapterNumber: Int = 0, wordNumber: Int = 0, readCount: Int = 0, readCountAll: Int = 0, readCountText: String = "", subInfo: String = "", score: Double = 0, scoreText: String = "", firstChapterItemId: String = "", firstChapterTitle: String = "", lastChapterItemId: String = "", lastChapterTitle: String = "", lastChapterUpdateTime: Int = 0, relatedAudioBookId: String = "", ttsStatus: Int = 0, tones: [Int] = [], totalPrice: Int = 0, isPubPay: Bool = false, publisher: String = "", isbn: String = "", roles: [String] = []) {
+    public init(id: String = "", title: String = "", author: String = "", authorId: String = "", authorAvatar: String = "", abstract: String = "", subAbstract: String = "", cover: String = "", detailCover: String = "", category: String = "", completeCategory: String = "", tags: [String] = [], genre: Int = 0, genreType: Int = 0, gender: Int = 0, creationStatus: Int = 0, updateStatus: Int = 0, status: Int = 0, serialCount: Int = 0, chapterNumber: Int = 0, wordNumber: Int = 0, readCount: Int = 0, readCountAll: Int = 0, readCountText: String = "", subInfo: String = "", score: Double = 0, scoreText: String = "", firstChapterItemId: String = "", firstChapterTitle: String = "", lastChapterItemId: String = "", lastChapterTitle: String = "", lastChapterUpdateTime: Int = 0, keepPublishDays: Int = 0, lastPublishTime: Int = 0, relatedAudioBookId: String = "", ttsStatus: Int = 0, tones: [Int] = [], totalPrice: Int = 0, isPubPay: Bool = false, publisher: String = "", isbn: String = "", roles: [String] = []) {
         self.id = id
         self.title = title
         self.author = author
@@ -185,6 +194,8 @@ public struct BookDetail: Codable, Hashable, Sendable {
         self.lastChapterItemId = lastChapterItemId
         self.lastChapterTitle = lastChapterTitle
         self.lastChapterUpdateTime = lastChapterUpdateTime
+        self.keepPublishDays = keepPublishDays
+        self.lastPublishTime = lastPublishTime
         self.relatedAudioBookId = relatedAudioBookId
         self.ttsStatus = ttsStatus
         self.tones = tones
@@ -228,6 +239,8 @@ public struct BookDetail: Codable, Hashable, Sendable {
         case lastChapterItemId = "last_chapter_item_id"
         case lastChapterTitle = "last_chapter_title"
         case lastChapterUpdateTime = "last_chapter_update_time"
+        case keepPublishDays = "keep_publish_days"
+        case lastPublishTime = "last_publish_time"
         case relatedAudioBookId = "related_audio_book_id"
         case ttsStatus = "tts_status"
         case tones
@@ -272,6 +285,8 @@ public struct BookDetail: Codable, Hashable, Sendable {
         self.lastChapterItemId = try c.decodeIfPresent(String.self, forKey: .lastChapterItemId) ?? ""
         self.lastChapterTitle = try c.decodeIfPresent(String.self, forKey: .lastChapterTitle) ?? ""
         self.lastChapterUpdateTime = try c.decodeIfPresent(Int.self, forKey: .lastChapterUpdateTime) ?? 0
+        self.keepPublishDays = try c.decodeIfPresent(Int.self, forKey: .keepPublishDays) ?? 0
+        self.lastPublishTime = try c.decodeIfPresent(Int.self, forKey: .lastPublishTime) ?? 0
         self.relatedAudioBookId = try c.decodeIfPresent(String.self, forKey: .relatedAudioBookId) ?? ""
         self.ttsStatus = try c.decodeIfPresent(Int.self, forKey: .ttsStatus) ?? 0
         self.tones = try c.decodeIfPresent([Int].self, forKey: .tones) ?? []
@@ -572,6 +587,36 @@ public struct ChapterContent: Codable, Hashable, Sendable {
         self.order = try c.decodeIfPresent(Int.self, forKey: .order) ?? 0
         self.realChapterOrder = try c.decodeIfPresent(Int.self, forKey: .realChapterOrder) ?? 0
         self.progressRate = try c.decodeIfPresent(Double.self, forKey: .progressRate) ?? 0
+    }
+}
+
+/// ChapterSummary 是目录「详细（显示摘要）」模式的一章摘要
+/// （reader/item_summary/mget/v1/ 的 summary_item_data 一条，
+/// 官方 CatalogAigcHelper 以 100 章/批拉取；2026-12-26 匿名实测
+/// code=0、每章约 300 字、返回顺序与请求顺序无关、按 ItemID 对齐）。
+/// IsReview 为真时官方不展示该摘要（审核中），调用方应同样隐藏。
+public struct ChapterSummary: Codable, Hashable, Sendable {
+    public var itemId: String
+    public var summary: String
+    public var isReview: Bool
+
+    public init(itemId: String = "", summary: String = "", isReview: Bool = false) {
+        self.itemId = itemId
+        self.summary = summary
+        self.isReview = isReview
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case itemId = "item_id"
+        case summary
+        case isReview = "is_review"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.itemId = try c.decodeIfPresent(String.self, forKey: .itemId) ?? ""
+        self.summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        self.isReview = try c.decodeIfPresent(Bool.self, forKey: .isReview) ?? false
     }
 }
 
@@ -3260,6 +3305,144 @@ public struct SeriesSummary: Codable, Hashable, Sendable {
     }
 }
 
+/// ShareInfo 是官方分享面板点开时服务端现生成的分享载荷
+/// （GET /reading/user/share/info/v1/，见 sdk.ShareInfo）。
+/// 字段原样透传上游 ShareInfo/ShareBookInfo，调用方按官方
+/// 组装口径拼 title/desc/link/image，不要自己造短链：
+///   - 小说 title = Text 非空取 Text，否则「推荐一本好书《BookName》」；
+///     desc = SubText 非空取 SubText，否则 BookAbstract；
+///     image = ThumbURL；link = ShareURL（ShortURL 为短链形态）。
+///   - 短剧 title = BookTitleFmt 以剧名格式化（如「跟我一起免费看
+///     《%s》」），缺失时同式兜底；desc = SubText 或 BookAbstract；
+///     image = ThumbURL；link = ShareURL。
+///
+/// ClipboardText 是官方「复制链接」整段文案（含口令/短链），
+/// CopyLinkText 是复制链接标题文案。Schema 是唤起官方 App 的
+/// dragon8662:// 深链，第三方分享不要用它当 link（微信打不开）。
+/// DetailOptShareURL、PosterWithQRCodeText、PosterNoQRCodeText、
+/// WeiboShareText、ScreenshotURL 是官方详情/海报/微博/截图分享
+/// 字段，原样透传，上游未下发时为空。
+public struct ShareInfo: Codable, Hashable, Sendable {
+    public var text: String
+    public var subText: String
+    public var shareUrl: String
+    public var shortUrl: String
+    public var detailOptShareUrl: String
+    public var schema: String
+    public var clipboardText: String
+    public var copyLinkText: String
+    public var coverUrl: String
+    public var posterCoverUrl: String
+    public var videoCoverUrl: String
+    public var screenshotUrl: String
+    public var posterWithQrcodeText: String
+    public var posterNoQrcodeText: String
+    public var weiboShareText: String
+    public var uniqueShareId: String
+    public var hasLandingPage: Bool
+    public var status: Int
+    public var bookId: String
+    public var bookName: String
+    public var bookTitleFmt: String
+    public var bookAbstract: String
+    public var thumbUrl: String
+    public var author: String
+    public var category: String
+    public var tags: String
+    public var serialCount: Int
+
+    public init(text: String = "", subText: String = "", shareUrl: String = "", shortUrl: String = "", detailOptShareUrl: String = "", schema: String = "", clipboardText: String = "", copyLinkText: String = "", coverUrl: String = "", posterCoverUrl: String = "", videoCoverUrl: String = "", screenshotUrl: String = "", posterWithQrcodeText: String = "", posterNoQrcodeText: String = "", weiboShareText: String = "", uniqueShareId: String = "", hasLandingPage: Bool = false, status: Int = 0, bookId: String = "", bookName: String = "", bookTitleFmt: String = "", bookAbstract: String = "", thumbUrl: String = "", author: String = "", category: String = "", tags: String = "", serialCount: Int = 0) {
+        self.text = text
+        self.subText = subText
+        self.shareUrl = shareUrl
+        self.shortUrl = shortUrl
+        self.detailOptShareUrl = detailOptShareUrl
+        self.schema = schema
+        self.clipboardText = clipboardText
+        self.copyLinkText = copyLinkText
+        self.coverUrl = coverUrl
+        self.posterCoverUrl = posterCoverUrl
+        self.videoCoverUrl = videoCoverUrl
+        self.screenshotUrl = screenshotUrl
+        self.posterWithQrcodeText = posterWithQrcodeText
+        self.posterNoQrcodeText = posterNoQrcodeText
+        self.weiboShareText = weiboShareText
+        self.uniqueShareId = uniqueShareId
+        self.hasLandingPage = hasLandingPage
+        self.status = status
+        self.bookId = bookId
+        self.bookName = bookName
+        self.bookTitleFmt = bookTitleFmt
+        self.bookAbstract = bookAbstract
+        self.thumbUrl = thumbUrl
+        self.author = author
+        self.category = category
+        self.tags = tags
+        self.serialCount = serialCount
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case text
+        case subText = "sub_text"
+        case shareUrl = "share_url"
+        case shortUrl = "short_url"
+        case detailOptShareUrl = "detail_opt_share_url"
+        case schema
+        case clipboardText = "clipboard_text"
+        case copyLinkText = "copy_link_text"
+        case coverUrl = "cover_url"
+        case posterCoverUrl = "poster_cover_url"
+        case videoCoverUrl = "video_cover_url"
+        case screenshotUrl = "screenshot_url"
+        case posterWithQrcodeText = "poster_with_qrcode_text"
+        case posterNoQrcodeText = "poster_no_qrcode_text"
+        case weiboShareText = "weibo_share_text"
+        case uniqueShareId = "unique_share_id"
+        case hasLandingPage = "has_landing_page"
+        case status
+        case bookId = "book_id"
+        case bookName = "book_name"
+        case bookTitleFmt = "book_title_fmt"
+        case bookAbstract = "book_abstract"
+        case thumbUrl = "thumb_url"
+        case author
+        case category
+        case tags
+        case serialCount = "serial_count"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.subText = try c.decodeIfPresent(String.self, forKey: .subText) ?? ""
+        self.shareUrl = try c.decodeIfPresent(String.self, forKey: .shareUrl) ?? ""
+        self.shortUrl = try c.decodeIfPresent(String.self, forKey: .shortUrl) ?? ""
+        self.detailOptShareUrl = try c.decodeIfPresent(String.self, forKey: .detailOptShareUrl) ?? ""
+        self.schema = try c.decodeIfPresent(String.self, forKey: .schema) ?? ""
+        self.clipboardText = try c.decodeIfPresent(String.self, forKey: .clipboardText) ?? ""
+        self.copyLinkText = try c.decodeIfPresent(String.self, forKey: .copyLinkText) ?? ""
+        self.coverUrl = try c.decodeIfPresent(String.self, forKey: .coverUrl) ?? ""
+        self.posterCoverUrl = try c.decodeIfPresent(String.self, forKey: .posterCoverUrl) ?? ""
+        self.videoCoverUrl = try c.decodeIfPresent(String.self, forKey: .videoCoverUrl) ?? ""
+        self.screenshotUrl = try c.decodeIfPresent(String.self, forKey: .screenshotUrl) ?? ""
+        self.posterWithQrcodeText = try c.decodeIfPresent(String.self, forKey: .posterWithQrcodeText) ?? ""
+        self.posterNoQrcodeText = try c.decodeIfPresent(String.self, forKey: .posterNoQrcodeText) ?? ""
+        self.weiboShareText = try c.decodeIfPresent(String.self, forKey: .weiboShareText) ?? ""
+        self.uniqueShareId = try c.decodeIfPresent(String.self, forKey: .uniqueShareId) ?? ""
+        self.hasLandingPage = try c.decodeIfPresent(Bool.self, forKey: .hasLandingPage) ?? false
+        self.status = try c.decodeIfPresent(Int.self, forKey: .status) ?? 0
+        self.bookId = try c.decodeIfPresent(String.self, forKey: .bookId) ?? ""
+        self.bookName = try c.decodeIfPresent(String.self, forKey: .bookName) ?? ""
+        self.bookTitleFmt = try c.decodeIfPresent(String.self, forKey: .bookTitleFmt) ?? ""
+        self.bookAbstract = try c.decodeIfPresent(String.self, forKey: .bookAbstract) ?? ""
+        self.thumbUrl = try c.decodeIfPresent(String.self, forKey: .thumbUrl) ?? ""
+        self.author = try c.decodeIfPresent(String.self, forKey: .author) ?? ""
+        self.category = try c.decodeIfPresent(String.self, forKey: .category) ?? ""
+        self.tags = try c.decodeIfPresent(String.self, forKey: .tags) ?? ""
+        self.serialCount = try c.decodeIfPresent(Int.self, forKey: .serialCount) ?? 0
+    }
+}
+
 /// ShortFilterPage 是符合筛选条件的短剧的一页。
 public struct ShortFilterPage: Codable, Hashable, Sendable {
     public var items: [SeriesSummary]
@@ -3858,5 +4041,55 @@ public struct NovelCommentReplyOptions: Encodable, Hashable, Sendable {
         case offset
         case count
         case serviceId = "service_id"
+    }
+}
+
+/// ShareInfoOptions 是 ShareInfo 的请求参数，口径对齐官方
+/// Java 层构造（参考实现，未复制代码）：
+///   - 小说/有声：ShareType + GroupID=book_id 即可，官方不带
+///     entrance；有声另可带 ToneID。
+///   - 短剧：ShareTypeVideo + GroupID=series_id，另带 AlbumID、
+///     CurrentChapterID=当前集 episode_id、FirstChapterID=首集
+///     episode_id、Entrance（如 video_detail_share_button /
+///     video_player_share_button）、ShareTimestamp。
+public struct ShareInfoOptions: Encodable, Hashable, Sendable {
+    public var shareType: Int?
+    public var groupId: String?
+    public var albumId: String?
+    public var currentChapterId: String?
+    public var firstChapterId: String?
+    public var entrance: String?
+    public var toneId: Int?
+    public var shareTimestamp: Int?
+    public var shareChannel: String?
+    public var onlyShareStatus: Bool?
+    public var itemId: String?
+
+    public init(shareType: Int? = nil, groupId: String? = nil, albumId: String? = nil, currentChapterId: String? = nil, firstChapterId: String? = nil, entrance: String? = nil, toneId: Int? = nil, shareTimestamp: Int? = nil, shareChannel: String? = nil, onlyShareStatus: Bool? = nil, itemId: String? = nil) {
+        self.shareType = shareType
+        self.groupId = groupId
+        self.albumId = albumId
+        self.currentChapterId = currentChapterId
+        self.firstChapterId = firstChapterId
+        self.entrance = entrance
+        self.toneId = toneId
+        self.shareTimestamp = shareTimestamp
+        self.shareChannel = shareChannel
+        self.onlyShareStatus = onlyShareStatus
+        self.itemId = itemId
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case shareType = "share_type"
+        case groupId = "group_id"
+        case albumId = "album_id"
+        case currentChapterId = "current_chapter_id"
+        case firstChapterId = "first_chapter_id"
+        case entrance
+        case toneId = "tone_id"
+        case shareTimestamp = "share_timestamp"
+        case shareChannel = "share_channel"
+        case onlyShareStatus = "only_share_status"
+        case itemId = "item_id"
     }
 }

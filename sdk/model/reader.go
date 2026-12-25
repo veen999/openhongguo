@@ -80,6 +80,15 @@ type BookDetail struct {
 	LastChapterTitle   string `json:"last_chapter_title,omitempty"`
 	// LastChapterUpdateTime 是 last_chapter_update_time（Unix 秒）。
 	LastChapterUpdateTime int64 `json:"last_chapter_update_time"`
+	// KeepPublishDays / LastPublishTime 是 keep_publish_days /
+	// last_publish_time：官方目录头行「连载至N章 · 连续更新N天」
+	// 的入参（TabCatalogFragment 传 isSerial/lastPublishTime/
+	// keepPublishDays/serialCount，2026-12-26 匿名实测连载书
+	// keep_publish_days=1018、完结书为 0 且无 keep_update_days）。
+	// CreationStatus 语义：0=已完结、1=连载中、4=停更
+	// （BookCreationStatus 枚举），isSerial 含停更与未知值。
+	KeepPublishDays int   `json:"keep_publish_days"`
+	LastPublishTime int64 `json:"last_publish_time"`
 	// RelatedAudioBookID 是 related_audio_book_id（"0"/空 = 无独立
 	// 有声书；真人主播挂在该 id 下，见 ToneInfo）。
 	RelatedAudioBookID string `json:"related_audio_book_id,omitempty"`
@@ -114,6 +123,17 @@ type Chapter struct {
 	// 不得据此禁用点击或显示付费墙。
 	NeedUnlock bool `json:"need_unlock"`
 	IsReview   bool `json:"is_review"`
+}
+
+// ChapterSummary 是目录「详细（显示摘要）」模式的一章摘要
+// （reader/item_summary/mget/v1/ 的 summary_item_data 一条，
+// 官方 CatalogAigcHelper 以 100 章/批拉取；2026-12-26 匿名实测
+// code=0、每章约 300 字、返回顺序与请求顺序无关、按 ItemID 对齐）。
+// IsReview 为真时官方不展示该摘要（审核中），调用方应同样隐藏。
+type ChapterSummary struct {
+	ItemID   string `json:"item_id"`
+	Summary  string `json:"summary,omitempty"`
+	IsReview bool   `json:"is_review"`
 }
 
 // BookVolume 是目录分卷（catalog_data 一条，出版书有、网文为 null）。

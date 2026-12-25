@@ -136,6 +136,17 @@ data class BookDetail(
     /** LastChapterUpdateTime 是 last_chapter_update_time（Unix 秒）。 */
     val lastChapterUpdateTime: Long = 0L,
     /**
+     * KeepPublishDays / LastPublishTime 是 keep_publish_days /
+     * last_publish_time：官方目录头行「连载至N章 · 连续更新N天」
+     * 的入参（TabCatalogFragment 传 isSerial/lastPublishTime/
+     * keepPublishDays/serialCount，2026-12-26 匿名实测连载书
+     * keep_publish_days=1018、完结书为 0 且无 keep_update_days）。
+     * CreationStatus 语义：0=已完结、1=连载中、4=停更
+     * （BookCreationStatus 枚举），isSerial 含停更与未知值。
+     */
+    val keepPublishDays: Int = 0,
+    val lastPublishTime: Long = 0L,
+    /**
      * RelatedAudioBookID 是 related_audio_book_id（"0"/空 = 无独立
      * 有声书；真人主播挂在该 id 下，见 ToneInfo）。
      */
@@ -186,6 +197,8 @@ data class BookDetail(
         put("last_chapter_item_id", lastChapterItemId)
         put("last_chapter_title", lastChapterTitle)
         put("last_chapter_update_time", lastChapterUpdateTime)
+        put("keep_publish_days", keepPublishDays)
+        put("last_publish_time", lastPublishTime)
         put("related_audio_book_id", relatedAudioBookId)
         put("tts_status", ttsStatus)
         put("tones", JSONArray(tones))
@@ -231,6 +244,8 @@ data class BookDetail(
             lastChapterItemId = o.opt("last_chapter_item_id").asString(),
             lastChapterTitle = o.opt("last_chapter_title").asString(),
             lastChapterUpdateTime = o.opt("last_chapter_update_time").asLong(),
+            keepPublishDays = o.opt("keep_publish_days").asInt(),
+            lastPublishTime = o.opt("last_publish_time").asLong(),
             relatedAudioBookId = o.opt("related_audio_book_id").asString(),
             ttsStatus = o.opt("tts_status").asInt(),
             tones = o.opt("tones").asList { it.asInt() },
@@ -506,6 +521,35 @@ data class ChapterContent(
             order = o.opt("order").asInt(),
             realChapterOrder = o.opt("real_chapter_order").asInt(),
             progressRate = o.opt("progress_rate").asDouble(),
+        )
+    }
+}
+
+/**
+ * ChapterSummary 是目录「详细（显示摘要）」模式的一章摘要
+ * （reader/item_summary/mget/v1/ 的 summary_item_data 一条，
+ * 官方 CatalogAigcHelper 以 100 章/批拉取；2026-12-26 匿名实测
+ * code=0、每章约 300 字、返回顺序与请求顺序无关、按 ItemID 对齐）。
+ * IsReview 为真时官方不展示该摘要（审核中），调用方应同样隐藏。
+ */
+data class ChapterSummary(
+    val itemId: String = "",
+    val summary: String = "",
+    val isReview: Boolean = false,
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("item_id", itemId)
+        put("summary", summary)
+        put("is_review", isReview)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): ChapterSummary = ChapterSummary(
+            itemId = o.opt("item_id").asString(),
+            summary = o.opt("summary").asString(),
+            isReview = o.opt("is_review").asBoolean(),
         )
     }
 }
@@ -2928,6 +2972,119 @@ data class SeriesSummary(
     }
 }
 
+/**
+ * ShareInfo 是官方分享面板点开时服务端现生成的分享载荷
+ * （GET /reading/user/share/info/v1/，见 sdk.ShareInfo）。
+ * 字段原样透传上游 ShareInfo/ShareBookInfo，调用方按官方
+ * 组装口径拼 title/desc/link/image，不要自己造短链：
+ *   - 小说 title = Text 非空取 Text，否则「推荐一本好书《BookName》」；
+ *     desc = SubText 非空取 SubText，否则 BookAbstract；
+ *     image = ThumbURL；link = ShareURL（ShortURL 为短链形态）。
+ *   - 短剧 title = BookTitleFmt 以剧名格式化（如「跟我一起免费看
+ *     《%s》」），缺失时同式兜底；desc = SubText 或 BookAbstract；
+ *     image = ThumbURL；link = ShareURL。
+ *
+ * ClipboardText 是官方「复制链接」整段文案（含口令/短链），
+ * CopyLinkText 是复制链接标题文案。Schema 是唤起官方 App 的
+ * dragon8662:// 深链，第三方分享不要用它当 link（微信打不开）。
+ * DetailOptShareURL、PosterWithQRCodeText、PosterNoQRCodeText、
+ * WeiboShareText、ScreenshotURL 是官方详情/海报/微博/截图分享
+ * 字段，原样透传，上游未下发时为空。
+ */
+data class ShareInfo(
+    val text: String = "",
+    val subText: String = "",
+    val shareUrl: String = "",
+    val shortUrl: String = "",
+    val detailOptShareUrl: String = "",
+    val schema: String = "",
+    val clipboardText: String = "",
+    val copyLinkText: String = "",
+    val coverUrl: String = "",
+    val posterCoverUrl: String = "",
+    val videoCoverUrl: String = "",
+    val screenshotUrl: String = "",
+    val posterWithQrcodeText: String = "",
+    val posterNoQrcodeText: String = "",
+    val weiboShareText: String = "",
+    val uniqueShareId: String = "",
+    val hasLandingPage: Boolean = false,
+    val status: Int = 0,
+    val bookId: String = "",
+    val bookName: String = "",
+    val bookTitleFmt: String = "",
+    val bookAbstract: String = "",
+    val thumbUrl: String = "",
+    val author: String = "",
+    val category: String = "",
+    val tags: String = "",
+    val serialCount: Int = 0,
+) {
+    /** 编码成与 Go SDK 相同的 JSON。 */
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("text", text)
+        put("sub_text", subText)
+        put("share_url", shareUrl)
+        put("short_url", shortUrl)
+        put("detail_opt_share_url", detailOptShareUrl)
+        put("schema", schema)
+        put("clipboard_text", clipboardText)
+        put("copy_link_text", copyLinkText)
+        put("cover_url", coverUrl)
+        put("poster_cover_url", posterCoverUrl)
+        put("video_cover_url", videoCoverUrl)
+        put("screenshot_url", screenshotUrl)
+        put("poster_with_qrcode_text", posterWithQrcodeText)
+        put("poster_no_qrcode_text", posterNoQrcodeText)
+        put("weibo_share_text", weiboShareText)
+        put("unique_share_id", uniqueShareId)
+        put("has_landing_page", hasLandingPage)
+        put("status", status)
+        put("book_id", bookId)
+        put("book_name", bookName)
+        put("book_title_fmt", bookTitleFmt)
+        put("book_abstract", bookAbstract)
+        put("thumb_url", thumbUrl)
+        put("author", author)
+        put("category", category)
+        put("tags", tags)
+        put("serial_count", serialCount)
+    }
+
+    companion object {
+        /** 从 Go SDK 输出的 JSON 解码；缺省的字段取零值。 */
+        fun fromJson(o: JSONObject): ShareInfo = ShareInfo(
+            text = o.opt("text").asString(),
+            subText = o.opt("sub_text").asString(),
+            shareUrl = o.opt("share_url").asString(),
+            shortUrl = o.opt("short_url").asString(),
+            detailOptShareUrl = o.opt("detail_opt_share_url").asString(),
+            schema = o.opt("schema").asString(),
+            clipboardText = o.opt("clipboard_text").asString(),
+            copyLinkText = o.opt("copy_link_text").asString(),
+            coverUrl = o.opt("cover_url").asString(),
+            posterCoverUrl = o.opt("poster_cover_url").asString(),
+            videoCoverUrl = o.opt("video_cover_url").asString(),
+            screenshotUrl = o.opt("screenshot_url").asString(),
+            posterWithQrcodeText = o.opt("poster_with_qrcode_text").asString(),
+            posterNoQrcodeText = o.opt("poster_no_qrcode_text").asString(),
+            weiboShareText = o.opt("weibo_share_text").asString(),
+            uniqueShareId = o.opt("unique_share_id").asString(),
+            hasLandingPage = o.opt("has_landing_page").asBoolean(),
+            status = o.opt("status").asInt(),
+            bookId = o.opt("book_id").asString(),
+            bookName = o.opt("book_name").asString(),
+            bookTitleFmt = o.opt("book_title_fmt").asString(),
+            bookAbstract = o.opt("book_abstract").asString(),
+            thumbUrl = o.opt("thumb_url").asString(),
+            author = o.opt("author").asString(),
+            category = o.opt("category").asString(),
+            tags = o.opt("tags").asString(),
+            serialCount = o.opt("serial_count").asInt(),
+        )
+    }
+}
+
 /** ShortFilterPage 是符合筛选条件的短剧的一页。 */
 data class ShortFilterPage(
     val items: List<SeriesSummary> = emptyList(),
@@ -3505,5 +3662,43 @@ data class NovelCommentReplyOptions(
         offset?.let { put("offset", it) }
         count?.let { put("count", it) }
         serviceId?.let { put("service_id", it) }
+    }
+}
+
+/**
+ * ShareInfoOptions 是 ShareInfo 的请求参数，口径对齐官方
+ * Java 层构造（参考实现，未复制代码）：
+ *   - 小说/有声：ShareType + GroupID=book_id 即可，官方不带
+ *     entrance；有声另可带 ToneID。
+ *   - 短剧：ShareTypeVideo + GroupID=series_id，另带 AlbumID、
+ *     CurrentChapterID=当前集 episode_id、FirstChapterID=首集
+ *     episode_id、Entrance（如 video_detail_share_button /
+ *     video_player_share_button）、ShareTimestamp。
+ */
+data class ShareInfoOptions(
+    val shareType: Int? = null,
+    val groupId: String? = null,
+    val albumId: String? = null,
+    val currentChapterId: String? = null,
+    val firstChapterId: String? = null,
+    val entrance: String? = null,
+    val toneId: Long? = null,
+    val shareTimestamp: Long? = null,
+    val shareChannel: String? = null,
+    val onlyShareStatus: Boolean? = null,
+    val itemId: String? = null,
+) {
+    internal fun toJson(): JSONObject = JSONObject().apply {
+        shareType?.let { put("share_type", it) }
+        groupId?.let { put("group_id", it) }
+        albumId?.let { put("album_id", it) }
+        currentChapterId?.let { put("current_chapter_id", it) }
+        firstChapterId?.let { put("first_chapter_id", it) }
+        entrance?.let { put("entrance", it) }
+        toneId?.let { put("tone_id", it) }
+        shareTimestamp?.let { put("share_timestamp", it) }
+        shareChannel?.let { put("share_channel", it) }
+        onlyShareStatus?.let { put("only_share_status", it) }
+        itemId?.let { put("item_id", it) }
     }
 }

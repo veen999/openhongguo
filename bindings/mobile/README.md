@@ -173,7 +173,7 @@ Swift 包从 GitHub Release 下载 Go 编译出的 xcframework。最低系统版
 |---|---|
 | `commentList(episodeId, seriesId, options)` | 加载一集的评论与弹幕，一次一个时间窗口 |
 | `commentPanelList(episodeId, seriesId, options)` | 加载一集的官方评论面板流：与 CommentList 是同一条 comment/list 路由的两种请求形状——CommentList 是弹幕形状（服务端采样、条目不带昵称头像），本方法是官方 App 评论面板的形状（comment_source=4 NovelItemComment、server_channel=18 NovelItemList、comment_type=4 NewItem、sort=1 SmartHot，business_param 带 need_count 与 req_type=video_innerflow；参数形状与枚举值 2026-11-22 反编译官方 7.4.5.16 得出） |
-| `commentReplyList(commentId, episodeId, seriesId, options)` | 加载一条评论的二级回复（官方 App 点「展开 N 条回复」时的请求）：专用 reply/list 路由、路径参数为父评论 id，body 是 BizGetReplyListRequest 形状（comment_source=504 NovelItemReply、server_channel=18、comment_type=4、group_id=分集 id、group_type=30、business_param 只带 book_id） |
+| `commentReplyList(commentId, episodeId, seriesId, options)` | 加载一条评论的二级回复（官方 App 点「展开 N 条回复」时的请求）；commentID 传一条二级回复的 id 再调本方法即得其下挂三级（平铺一列，互回靠 ReplyToReplyID 指认、ReplyToNickname 是被回者，二级条目的 ReplyCount 是其三级数） |
 | `seriesReviews(seriesId, options)` | 加载一页剧评（整部剧维度的带分评论）：与分集评论面板是同一条 comment/list 路由的另一种请求形状——剧评页形状（group_type=Book、comment_source=NovelBookComment、server_channel= NovelPlayletCommentInnerList、comment_type=Book，参数形状 2026-12-05 匿名实测打通） |
 | `seriesReviewSummary(seriesId)` | 加载详情页剧评入口行的摘要（旧版 book 剧评接口的平台原文文案与首条剧评）：Context 形如「114人点评」，是平台自己的计数口径；整页剧评走 SeriesReviews，两条流的计数口径不同是平台本身如此 |
 | `seriesReviewReplies(commentId, seriesId, options)` | 加载一条剧评的二级回复（剧评页点「全部 N 条回复」展开时的请求）：专用 reply/list 路由、路径参数为父剧评 id，body 是剧评形状（comment_source=NovelBookReply=501、server_channel=34、comment_type=Book、group_id/book_id=剧 id、ref_comment_id=父剧评 id；2026-12-05 匿名实测） |
@@ -186,9 +186,14 @@ Swift 包从 GitHub Release 下载 Go 编译出的 xcframework。最低系统版
 | `toneInfo(bookId)` | 查询一本书的音色信息：是否有可播音色，以及本书若是有声书时对应的小说 book_id |
 | `chapterContent(bookId, itemId)` | 读取一章小说正文并解密 |
 | `bookDetail(bookId)` | 加载一本小说的详情本体（bookapi/detail/v1/）：作者/字数/评分/首末章/关联有声书等 |
+| `bookAdaptations(bookId)` | 加载一本小说的改编短剧/漫剧列表（阅读器「更多改编」）：先 GET /reading/reader/book/recommend_data_plan/v1/ ?book_id=…&source=5 取 show_type=376「关联作品」格的 video_data（现行官方路径，source=reader 即 5） |
 | `bookDirectory(bookId, options)` | 加载整本章节目录（directory/all_items/v1/，need_version=true）：章节标题/字数/分卷/content_md5/version 一次下发，大书（2000+ 章约 700KB）调用方应落盘快照并带 md5 增量回传 |
+| `chapterSummaries(bookId, itemIds)` | 加载目录「详细（显示摘要）」模式的章节摘要（reader/item_summary/mget/v1/）：itemIDs 任意多，内部按官方 CatalogAigcHelper 的 100 章/批串行分批（大书 2000+ 章即 20+ 请求，调用方应只在用户切到详细模式时拉并缓存结果） |
 | `novelBookComments(bookId, options)` | 加载一页小说书评（ugc/novel_comment/book/v1/，详情页书评区）：条目带评分与回复预览，首页另带 ScoreCount 与平台原文案 Context |
 | `novelChapterComments(bookId, itemId, options)` | 加载一页章节评论（ugc/novel_comment/item/v1/，章末评论区） |
+| `novelBookCommentReplies(bookId, commentId, options)` | 加载一条书评的二级回复全量一页（ugc/novel_comment/book_detail/v1/，2026-12-25 匿名实测：《序列：吃神者》一条 reply_count=110 的书评 50/页三页取全 110/110） |
+| `novelBookReplyReplies(bookId, commentId, replyId, options)` | 加载一条二级回复下挂的三级回复全量一页（ugc/reply/book_detail/v1/，reply_id=二级 id 锚点；同日实测一条 reply_cnt=117 的二级三页取全 117/117） |
+| `shareInfo(options)` | 取官方分享载荷：GET /reading/user/share/info/v1/（share_type + group_id 为核） |
 
 ### 播放与设备
 

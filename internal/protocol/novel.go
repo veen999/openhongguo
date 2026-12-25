@@ -86,6 +86,8 @@ type bookInfoWire struct {
 	LastItemID       flexString `json:"last_chapter_item_id"`
 	LastTitle        string     `json:"last_chapter_title"`
 	LastUpdateTime   flexInt64  `json:"last_chapter_update_time"`
+	KeepPublishDays  flexInt    `json:"keep_publish_days"`
+	LastPublishTime  flexInt64  `json:"last_publish_time"`
 	RelatedAudioID   flexString `json:"related_audio_book_id"`
 	TTSStatus        flexInt    `json:"tts_status"`
 	Tones            string     `json:"tones"`
@@ -105,11 +107,12 @@ func (w *bookInfoWire) toModel() *model.BookDetail {
 	if avatar == "" {
 		avatar = w.AuthorInfo.UserAvatar
 	}
-	if avatar == "" || isHeicURL(avatar) {
-		if w.AuthorInfo.ExpandUser != "" {
-			avatar = w.AuthorInfo.ExpandUser
-		}
+	if avatar == "" {
+		avatar = w.AuthorInfo.ExpandUser
+	} else if isHeicURL(avatar) && w.AuthorInfo.ExpandUser != "" && !isHeicURL(w.AuthorInfo.ExpandUser) {
+		avatar = w.AuthorInfo.ExpandUser
 	}
+	avatar = heicAvatarFallback(avatar)
 	relatedAudio := w.RelatedAudioID.String()
 	if relatedAudio == "0" {
 		relatedAudio = ""
@@ -153,6 +156,8 @@ func (w *bookInfoWire) toModel() *model.BookDetail {
 		LastChapterItemID:     w.LastItemID.String(),
 		LastChapterTitle:      w.LastTitle,
 		LastChapterUpdateTime: int64(w.LastUpdateTime),
+		KeepPublishDays:       int(w.KeepPublishDays),
+		LastPublishTime:       int64(w.LastPublishTime),
 		RelatedAudioBookID:    relatedAudio,
 		TTSStatus:             int(w.TTSStatus),
 		Tones:                 tones,
@@ -269,10 +274,19 @@ func ParseBookDirectory(raw []byte) (*model.BookDirectory, error) {
 		})
 	}
 	for _, vol := range env.Data.Catalog {
+		ids := parseIDList(vol.ItemIDs, vol.ItemID)
+		// catalog_data 并不恒是分卷：2026-12-26 实测《序列：吃神者》
+		// 回 2137 条逐章条目（catalog_id==item_id、catalog_title=
+		// 章名），与 item_data_list 一一对应；只有多章聚合（或无
+		// 单章 id）的条目才是真分卷，逐章条目丢弃，卷名以每章
+		// volume_name 为准。
+		if len(ids) == 1 && ids[0] == vol.CatalogID.String() {
+			continue
+		}
 		out.Volumes = append(out.Volumes, model.BookVolume{
 			CatalogID: vol.CatalogID.String(),
 			Title:     vol.CatalogTitle,
-			ItemIDs:   parseIDList(vol.ItemIDs, vol.ItemID),
+			ItemIDs:   ids,
 		})
 	}
 	if out.Book == nil && !out.ItemListHit && len(out.Chapters) == 0 {
@@ -318,16 +332,17 @@ type novelUserWire struct {
 }
 
 func (u novelUserWire) avatar() string {
+	// 实测小说 ugc 评论 user_avatar 与 expand_user_avatar 常同为
+	// 无签名 .heic（默认头像），没有 jpeg/png 版字段；只剩 .heic
+	// 时走 heicAvatarFallback 换 .png 模板，而不是丢弃成空串让
+	// App 只剩首字占位（书评/回复/详情预览头像不加载的根因）。
 	avatar := u.UserAvatar
-	if avatar == "" || isHeicURL(avatar) {
-		if u.ExpandUser != "" {
-			avatar = u.ExpandUser
-		}
+	if avatar == "" {
+		avatar = u.ExpandUser
+	} else if isHeicURL(avatar) && u.ExpandUser != "" && !isHeicURL(u.ExpandUser) {
+		avatar = u.ExpandUser
 	}
-	if isHeicURL(avatar) {
-		return ""
-	}
-	return httpsURL(avatar)
+	return httpsURL(heicAvatarFallback(avatar))
 }
 
 // novelImageWire 是 ugc 条目顶层 image_data[] 的一项（书评实测
@@ -744,6 +759,42 @@ func ParsePlanAdaptations(raw []byte) ([]model.BookAdaptation, error) {
 			Score:        str("score"),
 			PlayCount:    num("play_cnt"),
 			Vertical:     m["vertical"] == true,
+		})
+	}
+	return out, nil
+}
+
+// ParseChapterSummaries 读 reader/item_summary/mget/v1/ 信封：
+// data.summary_item_data[]={item_id,summary,is_review}，顺序与
+// 请求无关（2026-12-26 匿名实测），调用方按 ItemID 对齐。
+// 空列表是正常态（该批无摘要），不报错。
+func ParseChapterSummaries(raw []byte) ([]model.ChapterSummary, error) {
+	var env struct {
+		Code    flexString `json:"code"`
+		Message string     `json:"message"`
+		Data    struct {
+			Items []struct {
+				ItemID   flexString `json:"item_id"`
+				Summary  string     `json:"summary"`
+				IsReview flexBool   `json:"is_review"`
+			} `json:"summary_item_data"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if err := checkEnvelopeCode("chapter summaries", env.Code, env.Message); err != nil {
+		return nil, err
+	}
+	out := make([]model.ChapterSummary, 0, len(env.Data.Items))
+	for _, it := range env.Data.Items {
+		if it.ItemID.String() == "" {
+			continue
+		}
+		out = append(out, model.ChapterSummary{
+			ItemID:   it.ItemID.String(),
+			Summary:  it.Summary,
+			IsReview: bool(it.IsReview),
 		})
 	}
 	return out, nil

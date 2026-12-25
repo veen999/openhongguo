@@ -154,6 +154,11 @@ const (
 	// catalog_data_md5 / item_data_list_md5 and hit segments come
 	// back null — verified 2026-12-23).
 	PathBookDirectory = "/reading/bookapi/directory/all_items/v1/"
+	// PathChapterSummary 是目录「详细（显示摘要）」的章节摘要
+	// 批量端点（reader/item_summary/mget/v1/，参数 book_id +
+	// item_ids 逗号拼接，官方 100 章/批；2026-12-26 匿名实测
+	// code=0，data.summary_item_data[]={item_id,summary,is_review}）。
+	PathChapterSummary = "/reading/reader/item_summary/mget/v1/"
 	// PathBookRecommendDataPlan 是阅读器「更多改编」/详情改编区的
 	// 关联作品 plan（reader/book/recommend_data_plan/v1/，参数
 	// book_id + source；source=5 为阅读器 more_genre 面，响应带
@@ -162,6 +167,12 @@ const (
 	// 《序列：吃神者》12 部漫剧。related_video/v1/ 同书恒空，
 	// 本端点是现行官方路径，见 BookDetailRepository.requestAdaptIp）。
 	PathBookRecommendDataPlan = "/reading/reader/book/recommend_data_plan/v1/"
+	// PathShareInfo 是官方分享载荷端点（user/share/info/v1/）：
+	// share_type（0 小说/1 有声/7 短剧）+ group_id 为核，短剧
+	// 另带 album_id/current_chapter_id/first_chapter_id/entrance/
+	// share_timestamp。服务端现生成 share_url/short_url/
+	// clipboard_text/book_info，详情接口不下发。
+	PathShareInfo = "/reading/user/share/info/v1/"
 	// PathNovelCommentBook / PathNovelCommentItem are the novel
 	// book-review / chapter-comment lists (ugc/novel_comment/*,
 	// anonymous code=0 verified 2026-12-20 and 2026-12-23; no
