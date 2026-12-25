@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 
 	"github.com/beilunyang/openhongguo/internal/protocol"
@@ -68,14 +69,17 @@ func (c *Client) BookDetail(ctx context.Context, bookID string) (*model.BookDeta
 }
 
 // BookAdaptations 加载一本小说的改编短剧/漫剧列表（阅读器
-// 「更多改编」）：GET /reading/reader/book/recommend_data_plan/v1/
-// ?book_id=…&source=5，取 show_type=376「关联作品」格的
-// video_data。2026-12-25 匿名实测：《序列：吃神者》
-// （7346057588347259929）回 12 部漫剧（封面/集数/评分齐全），
-// 同书 related_video/v1/ 恒空、书籍详情无改编字段——本端点是
-// 现行官方路径（BookDetailRepository.requestAdaptIp 同源，
-// source=reader 即 5）。无改编时服务端回 data.show=false，
-// 本方法返回空列表而非错误，调用方据此显示空态。
+// 「更多改编」）：先 GET /reading/reader/book/recommend_data_plan/v1/
+// ?book_id=…&source=5 取 show_type=376「关联作品」格的
+// video_data（现行官方路径，source=reader 即 5）。但匿名实测
+// （2026-12-25《序列：吃神者》7346057588347259929）该格只下发
+// 12 部精选、has_more=false，offset/limit/count/source 6/7 均不
+// 扩列，年番 8 季等不在内，用户对照官方账号面板明显缺数。
+// 完整同 IP 清单在以任一改编剧为锚的 plan 547「相关作品」格
+// （同日实测锚首部回 25 条含年番全季），故再以精选首部（已上线）
+// 为锚拉 plan 547 并集去重（预约壳/虚拍由解析层排除），合并后
+// 按播放量降序。plan 补拉失败不拖垮精选列表，降级返回精选。
+// 无改编时服务端回 data.show=false，返回空列表而非错误。
 func (c *Client) BookAdaptations(ctx context.Context, bookID string) ([]model.BookAdaptation, error) {
 	return withNoncriticalIdentityGuard(ctx, c, func(ctx context.Context) ([]model.BookAdaptation, error) {
 		if !validID(bookID) {
@@ -98,6 +102,34 @@ func (c *Client) BookAdaptations(ctx context.Context, bookID string) ([]model.Bo
 		if err != nil {
 			c.novelLogf("book_adaptations book=%s err=%v cost_ms=%d", bookID, err, c.clock().Sub(start).Milliseconds())
 			return nil, err
+		}
+		// plan 547 并集补全（见函数注释）：锚 = 精选里首部已上线
+		// 改编；补拉/解析失败只降级精选，不报错。
+		anchor := ""
+		for _, a := range out {
+			if a.EpisodeCount > 0 {
+				anchor = a.SeriesID
+				break
+			}
+		}
+		if anchor != "" {
+			if planRaw, perr := c.PlanRelatedRaw(ctx, anchor); perr == nil {
+				if extra, perr := protocol.ParsePlanAdaptations(planRaw); perr == nil {
+					seen := make(map[string]bool, len(out))
+					for _, a := range out {
+						seen[a.SeriesID] = true
+					}
+					for _, a := range extra {
+						if !seen[a.SeriesID] {
+							seen[a.SeriesID] = true
+							out = append(out, a)
+						}
+					}
+					sort.SliceStable(out, func(i, j int) bool {
+						return out[i].PlayCount > out[j].PlayCount
+					})
+				}
+			}
 		}
 		c.novelLogf("book_adaptations book=%s n=%d cost_ms=%d", bookID, len(out), c.clock().Sub(start).Milliseconds())
 		return out, nil
